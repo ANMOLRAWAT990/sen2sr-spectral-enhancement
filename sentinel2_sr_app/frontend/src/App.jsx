@@ -64,6 +64,7 @@ export default function App() {
   const [showLabels, setShowLabels] = useState(true)
   const [mapOpacity, setMapOpacity] = useState(1.0)
   const [stacBounds, setStacBounds] = useState(null) // [[s,w],[n,e]]
+  const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
 
   // Google-Maps-style autocomplete search
@@ -261,7 +262,7 @@ export default function App() {
     for (const sid of ['sr-src-a', 'sr-src-b']) {
       if (map.getSource(sid)) map.removeSource(sid)
     }
-    if (!stacBounds || !data || modelKey === 'highres') return
+    if (!stacBounds || !data) return
 
     const [[s, w], [n, e]] = stacBounds
     const coords = [[w, n], [e, n], [e, s], [w, s]]
@@ -285,7 +286,7 @@ export default function App() {
         map.addLayer({ id: 'sr-layer-a', type: 'raster', source: 'sr-src-a', paint: { 'raster-opacity': mapOpacity, 'raster-fade-duration': 0 } }, beforeId)
       }
     }
-  }, [data, modelKey, viewMode, alpha, stacBounds, mapOpacity, mapReady])
+  }, [data, modelKey, viewMode, alpha, stacBounds, mapOpacity, mapReady, highResUrl])
 
   function flyToCoords(lat, lon, zoom = 15.5) {
     if (!mapRef.current) return
@@ -316,6 +317,44 @@ export default function App() {
     }
   }
 
+  async function buildEsriBoxCrop(bounds) {
+    try {
+      const [[s, w], [n, e]] = bounds
+      const z = 16
+      const lon2x = (lon) => ((lon + 180) / 360) * Math.pow(2, z)
+      const lat2y = (lat) => {
+        const rad = (lat * Math.PI) / 180
+        return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * Math.pow(2, z)
+      }
+      const x0 = lon2x(w), x1 = lon2x(e), y0 = lat2y(n), y1 = lat2y(s)
+      const tx0 = Math.floor(x0), tx1 = Math.floor(x1), ty0 = Math.floor(y0), ty1 = Math.floor(y1)
+      const cw = Math.max(128, Math.round((x1 - x0) * 256))
+      const ch = Math.max(128, Math.round((y1 - y0) * 256))
+      const canvas = document.createElement('canvas')
+      canvas.width = cw; canvas.height = ch
+      const ctx = canvas.getContext('2d')
+      const loads = []
+      for (let ty = ty0; ty <= ty1; ty++) {
+        for (let tx = tx0; tx <= tx1; tx++) {
+          loads.push(new Promise((res) => {
+            const img = new Image()
+            img.crossOrigin = 'anonymous'
+            img.onload = () => {
+              ctx.drawImage(img, (tx - x0) * 256, (ty - y0) * 256, 256, 256)
+              res()
+            }
+            img.onerror = () => res()
+            img.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`
+          }))
+        }
+      }
+      await Promise.all(loads)
+      setHighResUrl(canvas.toDataURL('image/png'))
+    } catch {
+      setHighResUrl('')
+    }
+  }
+
   async function handleEnhanceLiveView() {
     if (!mapRef.current) return
     setLoading(true)
@@ -331,7 +370,9 @@ export default function App() {
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Live STAC fetch failed')
       setData(json)
-      setStacBounds(json.source?.bounds || null)
+      const b = json.source?.bounds || null
+      setStacBounds(b)
+      if (b) buildEsriBoxCrop(b)
     } catch (err) {
       setError(err.message + (backendOnline ? '' : ' — Start FastAPI backend (`uvicorn main:app --port 8000`) first!'))
     } finally {
@@ -340,12 +381,17 @@ export default function App() {
   }
 
   function getImageFor(mKey) {
+    if (mKey === 'highres') return highResUrl || normalImgFallback()
     if (!data) return ''
     if (viewMode === 'ndvi') return data.native_ndvi
     const m = data.models?.[mKey === 'alpha' ? '04f' : mKey]
     if (!m) return ''
     if (viewMode === 'diff') return m.images?.diff || m.images?.rgb
     return m.images?.[viewMode] || m.images?.rgb
+  }
+
+  function normalImgFallback() {
+    return data?.models?.normal?.images?.rgb || ''
   }
 
   function handleDownloadPng() {
@@ -385,10 +431,7 @@ export default function App() {
                 key={m.id}
                 type="button"
                 className={`pill ${modelKey === m.id ? 'active' : ''}`}
-                onClick={() => {
-                  setModelKey(m.id)
-                  if (m.id === 'highres') setBaseStyle('esri')
-                }}
+                onClick={() => setModelKey(m.id)}
               >
                 {m.label}
               </button>
@@ -554,7 +597,7 @@ export default function App() {
                   </div>
                   <div className="compare-stage">
                     <span className="compare-label left">Live Normal 10m</span>
-                    <span className="compare-label right">{modelKey === 'alpha' ? `Blend (α=${alpha.toFixed(2)})` : data.models?.[modelKey]?.label}</span>
+                    <span className="compare-label right">{modelKey === 'alpha' ? `Blend (α=${alpha.toFixed(2)})` : (modelKey === 'highres' ? 'High-Res Reference (Esri)' : data.models?.[modelKey]?.label)}</span>
                     <img src={normalImg} alt="Live Normal 10m" />
                     {modelKey === 'alpha' ? (
                       <>
