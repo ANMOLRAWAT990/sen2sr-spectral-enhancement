@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-multipart
+torch
+numpy
+pillow
+rasterio
+pystac-client
+onnxruntime

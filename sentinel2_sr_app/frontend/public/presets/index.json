@@ -1,0 +1,40 @@
+{
+  "presets": [
+    {
+      "id": "graphic_era",
+      "name": "Graphic Era University, Dehradun",
+      "file": "Browser_images_new1.zip",
+      "center": [
+        30.2686,
+        77.9949
+      ]
+    },
+    {
+      "id": "parade_ground",
+      "name": "Parade Ground, Dehradun",
+      "file": "Parade ground.zip",
+      "center": [
+        30.3242,
+        78.0437
+      ]
+    },
+    {
+      "id": "jollygrant",
+      "name": "Jolly Grant Airport, Dehradun",
+      "file": "Jollygrant.zip",
+      "center": [
+        30.1897,
+        78.1803
+      ]
+    },
+    {
+      "id": "delhi",
+      "name": "Delhi Urban Sample",
+      "file": "delhi_sample 1.zip",
+      "center": [
+        28.6139,
+        77.209
+      ]
+    }
+  ]
+}
