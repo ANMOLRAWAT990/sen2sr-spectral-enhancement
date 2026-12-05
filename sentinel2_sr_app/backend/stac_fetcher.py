@@ -121,7 +121,7 @@ def fetch_stac_s2_window(
         with rasterio.Env(
             GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
             AWS_NO_SIGN_REQUEST="YES",
-            GDAL_CACHEMAX="16",
+            GDAL_CACHEMAX=16,
             CPL_VSIL_CURL_CHUNK_SIZE="131072",
         ):
             for bk in band_keys:
