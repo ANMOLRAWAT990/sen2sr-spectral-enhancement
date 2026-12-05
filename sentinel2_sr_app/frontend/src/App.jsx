@@ -686,41 +686,36 @@ export default function App() {
               )}
 
               <div style={{ position: 'relative', overflow: 'hidden', borderRadius: 10 }}>
+                <div className="space-backdrop">
+                  {mapZoom < 5.5 && (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        right: '9%',
+                        top: '13%',
+                        width: 84,
+                        height: 84,
+                        transform: 'translate(50%, -50%)',
+                        borderRadius: '50%',
+                        pointerEvents: 'none',
+                        opacity: Math.max(0, Math.min(1, (5.5 - mapZoom) / 2.2)),
+                        background: 'radial-gradient(circle, rgba(255,253,242,1) 0%, rgba(255,230,158,0.88) 7%, rgba(255,198,96,0.34) 20%, rgba(255,180,70,0.07) 46%, transparent 72%)',
+                      }}
+                    />
+                  )}
+                </div>
                 <div ref={mapContainerRef} className="map-box" />
-                {mapZoom < 5.5 && (() => {
-                  const shadeAlpha = Math.max(0, Math.min(0.22, (5.5 - mapZoom) * 0.065))
-                  const sunOpacity = Math.max(0, Math.min(1, (5.5 - mapZoom) / 2.2))
-                  return (
-                    <>
-                      {/* Gentle Google-Earth-style orbital limb shading — fades completely to 0 when zoomed in */}
-                      <div
-                        style={{
-                          position: 'absolute',
-                          inset: 0,
-                          pointerEvents: 'none',
-                          zIndex: 4,
-                          background: `radial-gradient(circle at 22% 78%, rgba(2, 6, 18, ${shadeAlpha}) 8%, rgba(2, 6, 18, ${shadeAlpha * 0.45}) 40%, transparent 72%)`,
-                        }}
-                      />
-                      {/* Fixed calm Sun in upper-right deep space (Google Earth style) */}
-                      <div
-                        style={{
-                          position: 'absolute',
-                          right: '9%',
-                          top: '12%',
-                          width: 84,
-                          height: 84,
-                          transform: 'translate(50%, -50%)',
-                          borderRadius: '50%',
-                          pointerEvents: 'none',
-                          zIndex: 3,
-                          opacity: sunOpacity,
-                          background: 'radial-gradient(circle, rgba(255,253,242,1) 0%, rgba(255,230,158,0.88) 7%, rgba(255,198,96,0.34) 20%, rgba(255,180,70,0.07) 46%, transparent 72%)',
-                        }}
-                      />
-                    </>
-                  )
-                })()}
+                {mapZoom < 5.5 && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      inset: 0,
+                      pointerEvents: 'none',
+                      zIndex: 4,
+                      background: `radial-gradient(circle at 22% 78%, rgba(2, 6, 18, ${Math.max(0, Math.min(0.22, (5.5 - mapZoom) * 0.065))}) 8%, rgba(2, 6, 18, ${Math.max(0, Math.min(0.22, (5.5 - mapZoom) * 0.065)) * 0.45}) 40%, transparent 72%)`,
+                    }}
+                  />
+                )}
                 {mapZoom >= 11.5 ? (
                   <div
                     style={{
