@@ -126,8 +126,8 @@ export default function App() {
       if (!r.ok) throw new Error(`Preset ${id} not found`)
       const json = await r.json()
       setData(json)
+      setStacBounds(null)
       const b = json.source?.bounds || presets.find((p) => p.id === id)?.bounds || null
-      setStacBounds(b)
       if (b) buildEsriBoxCrop(b)
       else setHighResUrl('')
     } catch (e) {
@@ -150,8 +150,8 @@ export default function App() {
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Upload failed')
       setData(json)
+      setStacBounds(null)
       const b = json.source?.bounds || null
-      setStacBounds(b)
       if (b) buildEsriBoxCrop(b)
       else setHighResUrl('')
       setTab('compare')
@@ -199,22 +199,12 @@ export default function App() {
             tileSize: 256,
             attribution: 'Esri Transportation',
           },
-          targetBox: {
-            type: 'geojson',
-            data: boxToGeoJson(centerBox1Km({ lat: 30.2686, lng: 77.9949 })),
-          },
         },
         layers: [
           { id: 'layer-esri', type: 'raster', source: 'esri', layout: { visibility: 'none' } },
           { id: 'layer-s2cloudless', type: 'raster', source: 's2cloudless', layout: { visibility: 'visible' } },
           { id: 'layer-roads', type: 'raster', source: 'roads', layout: { visibility: 'visible' } },
           { id: 'layer-labels', type: 'raster', source: 'labels', layout: { visibility: 'visible' } },
-          {
-            id: 'layer-target-outline',
-            type: 'line',
-            source: 'targetBox',
-            paint: { 'line-color': '#f59e0b', 'line-width': 3 },
-          },
         ],
       },
     })
@@ -226,9 +216,7 @@ export default function App() {
       setMapReady(true)
       const syncBox = () => {
         const bbox = centerBox1Km(map.getCenter())
-        const src = map.getSource('targetBox')
-        if (src) src.setData(boxToGeoJson(bbox))
-        // Also compute exact screen pixel size of the 1 km box for guaranteed CSS reticle
+        // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
         const pSE = map.project([bbox[2], bbox[1]])
         const pw = Math.max(24, Math.min(520, Math.abs(pSE.x - pNW.x)))
