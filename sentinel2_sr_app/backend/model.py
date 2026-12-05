@@ -217,11 +217,8 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
 class SREngine:
     def __init__(self, weights_dir: str):
         self.device = "cpu (onnx)"
-        self.models: Dict[str, ort.InferenceSession] = {}
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        opts.enable_mem_pattern = False
+        self.model_paths: Dict[str, str] = {}
+        self.models: Dict[str, str] = {}
         for key, fn in [
             ("pretrained", "sen2sr_pretrained.onnx"),
             ("04c", "resSR_04c.onnx"),
@@ -230,7 +227,16 @@ class SREngine:
         ]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
-                self.models[key] = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+                self.model_paths[key] = p
+                self.models[key] = fn
+
+    def _open_session(self, path: str) -> ort.InferenceSession:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.enable_mem_pattern = False
+        opts.enable_cpu_mem_arena = False
+        return ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
 
     def process_cube(self, lr_np: np.ndarray) -> Dict:
         t0 = time.perf_counter()
@@ -259,9 +265,16 @@ class SREngine:
             },
         }
 
-        for key, sess in self.models.items():
+        _, H_lr, W_lr = lr_np.shape
+        for key, path in self.model_paths.items():
             tm0 = time.perf_counter()
+            sess = self._open_session(path)
             sr_np = run_tiled_sr(sess, lr_np)
+            del sess
+            gc.collect()
+            # Anchor low-frequency radiometry to native 10m bicubic so GAN models (04d/04f) never wash out/lighten
+            sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
+            sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
             ms = round((time.perf_counter() - tm0) * 1000.0, 1)
             results["models"][key] = {
                 "label": {
@@ -275,6 +288,7 @@ class SREngine:
                 "latency_ms": ms,
             }
             del sr_np
+            gc.collect()
 
         gc.collect()
         results["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
