@@ -117,6 +117,28 @@ def parse_copernicus_zip(zip_bytes: bytes) -> np.ndarray:
     return calibrate_s2_cube(cube)
 
 
+def extract_zip_bounds(zip_bytes: bytes) -> Optional[list]:
+    """Extracts WGS84 [[south, west], [north, east]] from a georeferenced GeoTIFF inside the zip, if present."""
+    try:
+        import rasterio
+        from rasterio.warp import transform_bounds
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as z:
+            for nm in z.namelist():
+                if nm.endswith("/") or ".." in nm:
+                    continue
+                if not nm.lower().endswith((".tif", ".tiff")):
+                    continue
+                with z.open(nm) as f:
+                    with rasterio.MemoryFile(f.read()) as mem:
+                        with mem.open() as ds:
+                            if ds.crs:
+                                w, s, e, n = transform_bounds(ds.crs, "EPSG:4326", *ds.bounds)
+                                return [[round(float(s), 6), round(float(w), 6)], [round(float(n), 6), round(float(e), 6)]]
+    except Exception:
+        pass
+    return None
+
+
 def _hann_2d(h: int, w: int, device: torch.device) -> torch.Tensor:
     wy = torch.hann_window(h, periodic=False, device=device).clamp(min=0.05)
     wx = torch.hann_window(w, periodic=False, device=device).clamp(min=0.05)

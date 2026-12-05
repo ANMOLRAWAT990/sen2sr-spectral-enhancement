@@ -9,7 +9,7 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from model import SREngine, parse_copernicus_zip
+from model import SREngine, extract_zip_bounds, parse_copernicus_zip
 from stac_fetcher import fetch_stac_s2_window
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -74,9 +74,16 @@ def run_preset(preset_id: str):
     if not os.path.exists(fp):
         raise HTTPException(status_code=404, detail=f"Preset file missing: {meta['file']}")
     with open(fp, "rb") as f:
-        cube = parse_copernicus_zip(f.read())
+        raw_bytes = f.read()
+    cube = parse_copernicus_zip(raw_bytes)
     res = engine.process_cube(cube)
-    res["source"] = {"type": "preset", "id": preset_id, "name": meta["name"], "center": meta["center"]}
+    res["source"] = {
+        "type": "preset",
+        "id": preset_id,
+        "name": meta["name"],
+        "center": meta["center"],
+        "bounds": extract_zip_bounds(raw_bytes),
+    }
     return res
 
 
@@ -92,7 +99,7 @@ async def enhance_zip(file: UploadFile = File(...)):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     res = engine.process_cube(cube)
-    res["source"] = {"type": "upload", "name": file.filename}
+    res["source"] = {"type": "upload", "name": file.filename, "bounds": extract_zip_bounds(data)}
     return res
 
 

@@ -120,7 +120,10 @@ export default function App() {
       if (!r.ok) throw new Error(`Preset ${id} not found`)
       const json = await r.json()
       setData(json)
-      setStacBounds(null)
+      const b = json.source?.bounds || presets.find((p) => p.id === id)?.bounds || null
+      setStacBounds(b)
+      if (b) buildEsriBoxCrop(b)
+      else setHighResUrl('')
     } catch (e) {
       setError(e.message)
     } finally {
@@ -141,7 +144,10 @@ export default function App() {
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Upload failed')
       setData(json)
-      setStacBounds(null)
+      const b = json.source?.bounds || null
+      setStacBounds(b)
+      if (b) buildEsriBoxCrop(b)
+      else setHighResUrl('')
       setTab('compare')
     } catch (err) {
       setError(err.message + (backendOnline ? '' : ' (Make sure FastAPI backend is running on port 8000!)'))
@@ -320,7 +326,12 @@ export default function App() {
   async function buildEsriBoxCrop(bounds) {
     try {
       const [[s, w], [n, e]] = bounds
-      const z = 16
+      let z = 16
+      while (z > 12) {
+        const spanX = ((e - w) / 360) * Math.pow(2, z)
+        if (spanX <= 5) break
+        z -= 1
+      }
       const lon2x = (lon) => ((lon + 180) / 360) * Math.pow(2, z)
       const lat2y = (lat) => {
         const rad = (lat * Math.PI) / 180
@@ -624,7 +635,7 @@ export default function App() {
               <div className="compare-stage">
                 <span className="compare-label left">Native 10m (Bicubic 4×)</span>
                 <span className="compare-label right">
-                  {modelKey === 'alpha' ? `Blend 04c/04f (α=${alpha.toFixed(2)})` : data.models?.[modelKey]?.label}
+                  {modelKey === 'alpha' ? `Blend 04c/04f (α=${alpha.toFixed(2)})` : (modelKey === 'highres' ? 'High-Res Reference (Esri)' : data.models?.[modelKey]?.label)}
                 </span>
 
                 <img src={normalImg} alt="Normal 10m" />
