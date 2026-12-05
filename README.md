@@ -89,7 +89,7 @@ sen2sr-spectral-enhancement/
 ├── scripts/
 │   └── extract_worldstrat.py                      # WorldStrat dataset extraction helper
 └── sentinel2_sr_app/                              # Live 3D Earth Explorer (React + FastAPI)
-    ├── README.md                                  # Localhost & Vercel/Render deployment guide
+    ├── README.md                                  # Localhost & HF Spaces/Vercel deployment guide
     ├── backend/                                   # FastAPI, ResidualSR weights, STAC COG reader
     └── frontend/                                  # React + Vite + MapLibre GL 3D Globe UI
 ```
@@ -130,7 +130,7 @@ The repository includes a full-stack **Sentinel-2 4× Live Earth Explorer** comb
 - **Esri High-Res Reference Crop (`High-Res Ref`)** & **Before/After Swipe** inside both live globe scenes and offline Indian presets.
 - **Copernicus `.zip` GeoTIFF Upload** with automatic WGS84 bounds extraction and `RGB / NIR / NDVI / Diff` inspection.
 
-See [sentinel2_sr_app/README.md](sentinel2_sr_app/README.md) for localhost startup and **Vercel + Render** deployment steps.
+See [sentinel2_sr_app/README.md](sentinel2_sr_app/README.md) for localhost startup and **Hugging Face Spaces + Vercel** deployment steps.
 
 ---
 
