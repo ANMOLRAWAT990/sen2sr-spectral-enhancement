@@ -4,6 +4,7 @@ ResidualSR inference engine, Copernicus .zip/.tif L2A calibrator,
 """
 
 import base64
+import gc
 import io
 import math
 import os
@@ -13,62 +14,8 @@ import zipfile
 from typing import Dict, Optional, Tuple
 
 import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+import onnxruntime as ort
 from PIL import Image
-
-
-class RDB(nn.Module):
-    def __init__(self, nf: int = 48, gc: int = 24):
-        super().__init__()
-        self.c1 = nn.Conv2d(nf, gc, 3, 1, 1)
-        self.c2 = nn.Conv2d(nf + gc, gc, 3, 1, 1)
-        self.c3 = nn.Conv2d(nf + 2 * gc, gc, 3, 1, 1)
-        self.c4 = nn.Conv2d(nf + 3 * gc, gc, 3, 1, 1)
-        self.c5 = nn.Conv2d(nf + 4 * gc, nf, 3, 1, 1)
-        self.a = nn.LeakyReLU(0.2, True)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x1 = self.a(self.c1(x))
-        x2 = self.a(self.c2(torch.cat([x, x1], 1)))
-        x3 = self.a(self.c3(torch.cat([x, x1, x2], 1)))
-        x4 = self.a(self.c4(torch.cat([x, x1, x2, x3], 1)))
-        return x + 0.2 * self.c5(torch.cat([x, x1, x2, x3, x4], 1))
-
-
-class RRDB(nn.Module):
-    def __init__(self, nf: int = 48, gc: int = 24):
-        super().__init__()
-        self.b = nn.Sequential(RDB(nf, gc), RDB(nf, gc), RDB(nf, gc))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x + 0.2 * self.b(x)
-
-
-class ResidualSR(nn.Module):
-    """out = bicubic(x) + learned residual (1.71M params, nearest-neighbor upsampling)."""
-
-    def __init__(self, in_ch: int = 4, nf: int = 48, gc: int = 24, nb: int = 4):
-        super().__init__()
-        self.head = nn.Conv2d(in_ch, nf, 3, 1, 1)
-        self.body = nn.Sequential(*[RRDB(nf, gc) for _ in range(nb)])
-        self.body_conv = nn.Conv2d(nf, nf, 3, 1, 1)
-        self.up1 = nn.Conv2d(nf, nf, 3, 1, 1)
-        self.up2 = nn.Conv2d(nf, nf, 3, 1, 1)
-        self.hr = nn.Conv2d(nf, nf, 3, 1, 1)
-        self.out = nn.Conv2d(nf, in_ch, 3, 1, 1)
-        self.a = nn.LeakyReLU(0.2, True)
-        nn.init.zeros_(self.out.weight)
-        nn.init.zeros_(self.out.bias)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        base = F.interpolate(x, scale_factor=4, mode="bicubic", align_corners=False)
-        f = self.head(x)
-        f = f + self.body_conv(self.body(f))
-        f = self.a(self.up1(F.interpolate(f, scale_factor=2, mode="nearest")))
-        f = self.a(self.up2(F.interpolate(f, scale_factor=2, mode="nearest")))
-        return base + self.out(self.a(self.hr(f)))
 
 
 def calibrate_s2_cube(cube_raw: np.ndarray, has_pb04_offset: Optional[bool] = None) -> np.ndarray:
@@ -139,30 +86,45 @@ def extract_zip_bounds(zip_bytes: bytes) -> Optional[list]:
     return None
 
 
-def _hann_2d(h: int, w: int, device: torch.device) -> torch.Tensor:
-    wy = torch.hann_window(h, periodic=False, device=device).clamp(min=0.05)
-    wx = torch.hann_window(w, periodic=False, device=device).clamp(min=0.05)
-    return wy[:, None] * wx[None, :]
+def _hann_2d(h: int, w: int) -> np.ndarray:
+    wy = np.clip(np.hanning(h), 0.05, None).astype(np.float32)
+    wx = np.clip(np.hanning(w), 0.05, None).astype(np.float32)
+    return np.outer(wy, wx)
 
 
-@torch.no_grad()
-def run_tiled_sr(model: nn.Module, lr_np: np.ndarray, device: torch.device, patch: int = 64, stride: int = 48) -> np.ndarray:
-    """Reflect-padded Hann-window 4x SR inference for arbitrary HxW tiles."""
+def _bicubic_4x(lr_np: np.ndarray) -> np.ndarray:
+    _, H, W = lr_np.shape
+    out = np.empty((4, H * 4, W * 4), dtype=np.float32)
+    for c in range(4):
+        im = Image.fromarray(lr_np[c].astype(np.float32), mode="F")
+        out[c] = np.asarray(im.resize((W * 4, H * 4), Image.Resampling.BICUBIC), dtype=np.float32)
+    return np.clip(out, 0.0, 1.0)
+
+
+def _grad_l1(arr: np.ndarray) -> float:
+    dx = np.abs(arr[:, :, 1:] - arr[:, :, :-1]).mean()
+    dy = np.abs(arr[:, 1:, :] - arr[:, :-1, :]).mean()
+    return float(dx + dy)
+
+
+def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64, stride: int = 48) -> np.ndarray:
+    """Reflect-padded Hann-window 4x ONNX SR inference for arbitrary HxW tiles."""
     _, H, W = lr_np.shape
     if H <= 96 and W <= 96:
-        inp = torch.from_numpy(lr_np)[None].to(device)
-        return model(inp).clamp(0.0, 1.0).squeeze(0).cpu().numpy()
+        inp = lr_np[None].astype(np.float32, copy=False)
+        out = sess.run(["output"], {"input": inp})[0]
+        return np.clip(out.squeeze(0), 0.0, 1.0)
 
     pad_h = max(0, patch - H)
     pad_w = max(0, patch - W)
-    inp = torch.from_numpy(lr_np)[None].to(device)
+    inp = lr_np.astype(np.float32, copy=False)
     if pad_h or pad_w:
-        inp = F.pad(inp, (0, pad_w, 0, pad_h), mode="reflect")
-    _, _, Hp, Wp = inp.shape
+        inp = np.pad(inp, ((0, 0), (0, pad_h), (0, pad_w)), mode="reflect")
+    _, Hp, Wp = inp.shape
 
-    out_acc = torch.zeros((1, 4, Hp * 4, Wp * 4), device=device)
-    w_acc = torch.zeros((1, 1, Hp * 4, Wp * 4), device=device)
-    win = _hann_2d(patch * 4, patch * 4, device)[None, None]
+    out_acc = np.zeros((4, Hp * 4, Wp * 4), dtype=np.float32)
+    w_acc = np.zeros((1, Hp * 4, Wp * 4), dtype=np.float32)
+    win = _hann_2d(patch * 4, patch * 4)[None]
 
     ys = list(range(0, max(1, Hp - patch + 1), stride))
     if ys[-1] != Hp - patch:
@@ -173,25 +135,25 @@ def run_tiled_sr(model: nn.Module, lr_np: np.ndarray, device: torch.device, patc
 
     for y in ys:
         for x in xs:
-            tile = inp[:, :, y : y + patch, x : x + patch]
-            sr_t = model(tile).clamp(0.0, 1.0)
-            out_acc[:, :, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += sr_t * win
-            w_acc[:, :, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
+            tile = inp[None, :, y : y + patch, x : x + patch]
+            sr_t = np.clip(sess.run(["output"], {"input": tile})[0].squeeze(0), 0.0, 1.0)
+            out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += sr_t * win
+            w_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
 
-    out = (out_acc / w_acc.clamp(min=1e-6)).clamp(0.0, 1.0)
-    return out[:, :, : H * 4, : W * 4].squeeze(0).cpu().numpy()
+    out = np.clip(out_acc / np.maximum(w_acc, 1e-6), 0.0, 1.0)
+    return out[:, : H * 4, : W * 4]
 
 
 def compute_input_consistency(sr_np: np.ndarray, lr_np: np.ndarray, bic_grad: float, eps: float = 1e-6) -> Dict[str, float]:
     """Computes honest input-consistency & HF-energy metrics (NOT ground-truth accuracy)."""
-    sr_t = torch.from_numpy(sr_np)[None]
-    lr_t = torch.from_numpy(lr_np)[None]
-    lr_dn = F.avg_pool2d(sr_t, 4)
-    lrc = float(F.l1_loss(lr_dn, lr_t).item())
-    dot = (lr_dn * lr_t).sum(1)
-    den = lr_dn.norm(dim=1) * lr_t.norm(dim=1) + eps
-    sam = float((torch.acos((dot / den).clamp(-1 + 1e-6, 1 - 1e-6)).mean() * 180.0 / math.pi).item())
-    sr_grad = float((torch.abs(sr_t[:, :, :, 1:] - sr_t[:, :, :, :-1]).mean() + torch.abs(sr_t[:, :, 1:, :] - sr_t[:, :, :-1, :]).mean()).item())
+    _, H, W = lr_np.shape
+    lr_dn = sr_np[:, : H * 4, : W * 4].reshape(4, H, 4, W, 4).mean(axis=(2, 4))
+    lrc = float(np.abs(lr_dn - lr_np).mean())
+    dot = (lr_dn * lr_np).sum(axis=0)
+    den = np.linalg.norm(lr_dn, axis=0) * np.linalg.norm(lr_np, axis=0) + eps
+    cos = np.clip(dot / den, -1.0 + 1e-6, 1.0 - 1e-6)
+    sam = float((np.arccos(cos).mean() * 180.0 / math.pi))
+    sr_grad = _grad_l1(sr_np)
     return {
         "lr_cons_l1": round(lrc, 4),
         "down_sam_deg": round(sam, 3),
@@ -241,8 +203,10 @@ def render_views_b64(
 def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str:
     """Computes NDVI strictly from native 10m bands (upsampled visually for overlay)."""
     ndvi = (lr_4b[3] - lr_4b[0]) / (lr_4b[3] + lr_4b[0] + 1e-6)
-    ndvi_t = torch.from_numpy(ndvi)[None, None]
-    ndvi_up = F.interpolate(ndvi_t, size=target_hw, mode="nearest").squeeze().numpy()
+    ndvi_up = np.asarray(
+        Image.fromarray(ndvi.astype(np.float32), mode="F").resize((target_hw[1], target_hw[0]), Image.Resampling.NEAREST),
+        dtype=np.float32,
+    )
     t = np.clip((ndvi_up + 0.2) / 1.0, 0.0, 1.0)  # [-0.2, 0.8] -> [0, 1]
     r = np.clip(1.4 * (1.0 - t), 0.0, 1.0)
     g = np.clip(1.2 * t + 0.15, 0.0, 1.0)
@@ -252,25 +216,23 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
 
 class SREngine:
     def __init__(self, weights_dir: str):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.models: Dict[str, nn.Module] = {}
-        for key, fn in [("04c", "resSR_04c.pth"), ("04d", "resSR_04d.pth"), ("04f", "resSR_04f.pth")]:
+        self.device = "cpu (onnx)"
+        self.models: Dict[str, ort.InferenceSession] = {}
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 2
+        opts.inter_op_num_threads = 1
+        opts.enable_mem_pattern = False
+        for key, fn in [("04c", "resSR_04c.onnx"), ("04d", "resSR_04d.onnx"), ("04f", "resSR_04f.onnx")]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
-                m = ResidualSR().to(self.device).eval()
-                ck = torch.load(p, map_location=self.device)
-                m.load_state_dict(ck.get("ema", ck.get("G", ck)) if isinstance(ck, dict) else ck)
-                self.models[key] = m
+                self.models[key] = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
 
     def process_cube(self, lr_np: np.ndarray) -> Dict:
         t0 = time.perf_counter()
-        lr_t = torch.from_numpy(lr_np)[None].to(self.device)
-        with torch.no_grad():
-            bic_t = F.interpolate(lr_t, scale_factor=4, mode="bicubic", align_corners=False).clamp(0.0, 1.0)
-            bic_np = bic_t.squeeze(0).cpu().numpy()
-        bic_grad = float((torch.abs(bic_t[:, :, :, 1:] - bic_t[:, :, :, :-1]).mean() + torch.abs(bic_t[:, :, 1:, :] - bic_t[:, :, :-1, :]).mean()).item())
+        bic_np = _bicubic_4x(lr_np)
+        bic_grad = _grad_l1(bic_np)
 
-        # Detect 8-bit pre-stretched Copernicus Browser exports (mean > 0.25) vs linear 16-bit L2A reflectance
+        # Detect 8-bit pre-stretched Copernicus Browser exports (median > 0.25) vs linear 16-bit L2A reflectance
         already_srgb = float(np.median(bic_np[:3])) > 0.25
         lo_rgb = np.zeros(3, dtype=np.float32)
         hi_rgb = np.ones(3, dtype=np.float32)
@@ -280,7 +242,7 @@ class SREngine:
         results = {
             "shape_lr": [int(lr_np.shape[1]), int(lr_np.shape[2])],
             "shape_sr": [int(bic_np.shape[1]), int(bic_np.shape[2])],
-            "device": str(self.device),
+            "device": self.device,
             "native_ndvi": render_native_ndvi_b64(lr_np, (bic_np.shape[1], bic_np.shape[2])),
             "models": {
                 "normal": {
@@ -292,9 +254,9 @@ class SREngine:
             },
         }
 
-        for key, mod in self.models.items():
+        for key, sess in self.models.items():
             tm0 = time.perf_counter()
-            sr_np = run_tiled_sr(mod, lr_np, self.device)
+            sr_np = run_tiled_sr(sess, lr_np)
             ms = round((time.perf_counter() - tm0) * 1000.0, 1)
             results["models"][key] = {
                 "label": {"04c": "04c Spectral Faithful", "04d": "04d Balanced LSGAN", "04f": "04f Sharpest RaGAN+FFT"}[key],
@@ -302,6 +264,8 @@ class SREngine:
                 "metrics": compute_input_consistency(sr_np, lr_np, bic_grad),
                 "latency_ms": ms,
             }
+            del sr_np
 
+        gc.collect()
         results["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         return results
