@@ -66,7 +66,8 @@ export default function App() {
   const [stacBounds, setStacBounds] = useState(null) // [[s,w],[n,e]]
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
-  const [mapZoom, setMapZoom] = useState(2.1)
+  const [mapZoom, setMapZoom] = useState(1.75)
+  const [spaceOffset, setSpaceOffset] = useState({ x: 0, y: 0 })
 
   // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
@@ -169,7 +170,7 @@ export default function App() {
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       center: [78.9629, 22.5],
-      zoom: 2.1,
+      zoom: 1.75,
       pitch: 0,
       style: {
         version: 8,
@@ -222,8 +223,10 @@ export default function App() {
     const activateMap = () => {
       setMapReady(true)
       const syncBox = () => {
+        const c = map.getCenter()
         setMapZoom(map.getZoom())
-        const bbox = centerBox1Km(map.getCenter())
+        setSpaceOffset({ x: -(c.lng - 78.9629) * 2.8, y: (c.lat - 22.5) * 2.8 })
+        const bbox = centerBox1Km(c)
         // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
         const pSE = map.project([bbox[2], bbox[1]])
@@ -686,20 +689,25 @@ export default function App() {
               )}
 
               <div style={{ position: 'relative', overflow: 'hidden', borderRadius: 10 }}>
-                <div className="space-backdrop">
+                <div
+                  className="space-backdrop"
+                  style={{
+                    backgroundPosition: `${spaceOffset.x}px ${spaceOffset.y}px`,
+                  }}
+                >
                   {mapZoom < 5.5 && (
                     <div
                       style={{
                         position: 'absolute',
-                        right: '9%',
-                        top: '13%',
-                        width: 84,
-                        height: 84,
-                        transform: 'translate(50%, -50%)',
+                        right: '11%',
+                        top: '15%',
+                        width: 86,
+                        height: 86,
+                        transform: `translate(calc(50% + ${(spaceOffset.x * 0.35).toFixed(1)}px), calc(-50% + ${(spaceOffset.y * 0.35).toFixed(1)}px))`,
                         borderRadius: '50%',
                         pointerEvents: 'none',
                         opacity: Math.max(0, Math.min(1, (5.5 - mapZoom) / 2.2)),
-                        background: 'radial-gradient(circle, rgba(255,253,242,1) 0%, rgba(255,230,158,0.88) 7%, rgba(255,198,96,0.34) 20%, rgba(255,180,70,0.07) 46%, transparent 72%)',
+                        background: 'radial-gradient(circle, rgba(255,253,242,1) 0%, rgba(255,230,158,0.9) 8%, rgba(255,198,96,0.36) 22%, rgba(255,180,70,0.08) 48%, transparent 72%)',
                       }}
                     />
                   )}
