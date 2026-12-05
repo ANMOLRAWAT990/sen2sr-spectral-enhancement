@@ -194,6 +194,20 @@ export default function App() {
             maxzoom: 14,
             attribution: 'Sentinel-2 Cloudless (EOX)',
           },
+          gibs_ndvi: {
+            type: 'raster',
+            tiles: ['https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_L3_NDVI_16Day/default/2024-06-09/GoogleMapsCompatible_Level9/{z}/{y}/{x}.png'],
+            tileSize: 256,
+            maxzoom: 9,
+            attribution: 'NASA GIBS MODIS NDVI',
+          },
+          gibs_nir: {
+            type: 'raster',
+            tiles: ['https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_Bands721/default/2024-06-09/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg'],
+            tileSize: 256,
+            maxzoom: 9,
+            attribution: 'NASA GIBS MODIS False-Color NIR/SWIR',
+          },
           labels: {
             type: 'raster',
             tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
@@ -210,6 +224,8 @@ export default function App() {
         layers: [
           { id: 'layer-esri', type: 'raster', source: 'esri', layout: { visibility: 'none' } },
           { id: 'layer-s2cloudless', type: 'raster', source: 's2cloudless', layout: { visibility: 'visible' } },
+          { id: 'layer-gibs-ndvi', type: 'raster', source: 'gibs_ndvi', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.92 } },
+          { id: 'layer-gibs-nir', type: 'raster', source: 'gibs_nir', layout: { visibility: 'none' } },
           { id: 'layer-roads', type: 'raster', source: 'roads', layout: { visibility: 'visible' } },
           { id: 'layer-labels', type: 'raster', source: 'labels', layout: { visibility: 'visible' } },
         ],
@@ -258,7 +274,9 @@ export default function App() {
     const map = mapRef.current
     if (!map || !mapReady) return
     map.setLayoutProperty('layer-esri', 'visibility', baseStyle === 'esri' ? 'visible' : 'none')
-    map.setLayoutProperty('layer-s2cloudless', 'visibility', baseStyle === 's2cloudless' ? 'visible' : 'none')
+    map.setLayoutProperty('layer-s2cloudless', 'visibility', (baseStyle === 's2cloudless' || baseStyle === 'ndvi') ? 'visible' : 'none')
+    map.setLayoutProperty('layer-gibs-ndvi', 'visibility', baseStyle === 'ndvi' ? 'visible' : 'none')
+    map.setLayoutProperty('layer-gibs-nir', 'visibility', baseStyle === 'nir' ? 'visible' : 'none')
     map.setLayoutProperty('layer-labels', 'visibility', showLabels ? 'visible' : 'none')
     map.setLayoutProperty('layer-roads', 'visibility', showLabels ? 'visible' : 'none')
   }, [baseStyle, showLabels, mapReady])
@@ -611,6 +629,12 @@ export default function App() {
                   </button>
                   <button type="button" className={`pill ${baseStyle === 's2cloudless' ? 'active-blue' : ''}`} onClick={() => setBaseStyle('s2cloudless')}>
                     Sentinel-2 10m Globe
+                  </button>
+                  <button type="button" className={`pill ${baseStyle === 'ndvi' ? 'active-blue' : ''}`} onClick={() => setBaseStyle('ndvi')}>
+                    NDVI Globe
+                  </button>
+                  <button type="button" className={`pill ${baseStyle === 'nir' ? 'active-blue' : ''}`} onClick={() => setBaseStyle('nir')}>
+                    NIR Globe
                   </button>
                   <button type="button" className={`pill ${showLabels ? 'active-blue' : ''}`} onClick={() => setShowLabels((v) => !v)}>
                     Labels {showLabels ? 'On' : 'Off'}
