@@ -235,23 +235,32 @@ body {
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  background-color: #02040a;
+  background-color: #010308;
   background-image:
-    radial-gradient(1.5px 1.5px at 8% 14%, rgba(255,255,255,0.95), transparent),
-    radial-gradient(1px 1px at 18% 72%, rgba(210,230,255,0.8), transparent),
-    radial-gradient(1.5px 1.5px at 28% 31%, rgba(255,244,214,0.9), transparent),
-    radial-gradient(1px 1px at 42% 84%, rgba(255,255,255,0.7), transparent),
-    radial-gradient(2px 2px at 56% 18%, rgba(200,225,255,0.95), transparent),
-    radial-gradient(1px 1px at 67% 62%, rgba(255,255,255,0.75), transparent),
-    radial-gradient(1.5px 1.5px at 79% 26%, rgba(255,248,225,0.9), transparent),
-    radial-gradient(1px 1px at 88% 78%, rgba(220,235,255,0.85), transparent),
-    radial-gradient(1px 1px at 94% 44%, rgba(255,255,255,0.8), transparent),
-    radial-gradient(1px 1px at 14% 48%, rgba(255,255,255,0.6), transparent),
-    radial-gradient(1.5px 1.5px at 51% 49%, rgba(255,255,255,0.65), transparent),
-    radial-gradient(1px 1px at 73% 9%, rgba(210,230,255,0.85), transparent),
-    radial-gradient(1px 1px at 34% 92%, rgba(255,255,255,0.65), transparent),
-    radial-gradient(circle at center, #091326 0%, #02040a 75%);
-  background-size: 320px 320px, 260px 260px, 380px 380px, 220px 220px, 410px 410px, 290px 290px, 350px 350px, 240px 240px, 310px 310px, 190px 190px, 270px 270px, 330px 330px, 250px 250px, 100% 100%;
+    radial-gradient(1px 1px at 7% 13%, rgba(255,255,255,0.92), transparent),
+    radial-gradient(1px 1px at 17% 71%, rgba(190,220,255,0.75), transparent),
+    radial-gradient(1.5px 1.5px at 26% 29%, rgba(255,242,208,0.88), transparent),
+    radial-gradient(1px 1px at 39% 83%, rgba(255,255,255,0.55), transparent),
+    radial-gradient(2px 2px at 54% 17%, rgba(185,218,255,0.95), transparent),
+    radial-gradient(1px 1px at 66% 61%, rgba(255,255,255,0.65), transparent),
+    radial-gradient(1.5px 1.5px at 78% 24%, rgba(255,248,225,0.88), transparent),
+    radial-gradient(1px 1px at 87% 77%, rgba(210,230,255,0.8), transparent),
+    radial-gradient(1px 1px at 93% 43%, rgba(255,255,255,0.72), transparent),
+    radial-gradient(1px 1px at 12% 47%, rgba(255,255,255,0.45), transparent),
+    radial-gradient(1.5px 1.5px at 49% 48%, rgba(255,255,255,0.6), transparent),
+    radial-gradient(1px 1px at 72% 8%, rgba(205,228,255,0.82), transparent),
+    radial-gradient(1px 1px at 33% 91%, rgba(255,255,255,0.5), transparent),
+    radial-gradient(1px 1px at 61% 37%, rgba(255,235,205,0.55), transparent),
+    radial-gradient(1px 1px at 21% 88%, rgba(180,210,255,0.5), transparent),
+    radial-gradient(ellipse 90% 35% at 32% 28%, rgba(56, 114, 196, 0.12), transparent 70%),
+    radial-gradient(ellipse 75% 28% at 72% 70%, rgba(99, 102, 241, 0.08), transparent 72%),
+    linear-gradient(128deg, rgba(14, 30, 62, 0.0) 15%, rgba(45, 92, 165, 0.11) 48%, rgba(18, 36, 74, 0.0) 82%),
+    radial-gradient(circle at center, #071124 0%, #010308 74%);
+  background-size:
+    313px 313px, 257px 257px, 389px 389px, 223px 223px, 419px 419px,
+    293px 293px, 353px 353px, 241px 241px, 311px 311px, 197px 197px,
+    271px 271px, 337px 337px, 251px 251px, 373px 373px, 281px 281px,
+    100% 100%, 100% 100%, 100% 100%, 100% 100%;
 }
 
 .map-box {
