@@ -5,6 +5,7 @@ const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')
 
 const MODEL_OPTIONS = [
   { id: 'normal', label: 'Normal (10m)' },
+  { id: 'pretrained', label: 'Pretrained' },
   { id: '04c', label: '04c (Spectral)' },
   { id: '04d', label: '04d (Balanced)' },
   { id: '04f', label: '04f (Sharpest)' },
