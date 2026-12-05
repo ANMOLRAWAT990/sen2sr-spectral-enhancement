@@ -237,6 +237,10 @@ export default function App() {
       }
       map.on('move', syncBox)
       map.on('zoom', syncBox)
+      map.on('moveend', () => {
+        setSelectedSceneId('')
+        setAvailableScenes([])
+      })
       syncBox()
     }
     if (map.isStyleLoaded()) activateMap()
@@ -388,7 +392,7 @@ export default function App() {
       const list = json.scenes || []
       setAvailableScenes(list)
       if (!list.some((s) => s.scene_id === selectedSceneId)) {
-        setSelectedSceneId(list[0]?.scene_id || '')
+        setSelectedSceneId('')
       }
     } catch (err) {
       if (!silent) {
@@ -401,8 +405,18 @@ export default function App() {
 
   // Auto-load available 5-day Sentinel-2 pass dates when globe + backend are ready or maxCloud changes
   useEffect(() => {
-    if (tab === 'globe' && mapReady && backendOnline) {
-      handleListScenes(true)
+    if (tab !== 'globe' || !mapReady || !backendOnline || !mapRef.current) return
+    const map = mapRef.current
+    let timer = null
+    const scheduleRefresh = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => handleListScenes(true), 500)
+    }
+    handleListScenes(true)
+    map.on('moveend', scheduleRefresh)
+    return () => {
+      clearTimeout(timer)
+      map.off('moveend', scheduleRefresh)
     }
   }, [tab, mapReady, backendOnline, maxCloud])
 
@@ -634,15 +648,20 @@ export default function App() {
                   {availableScenes.length === 0 ? (
                     <option value="">Auto (Newest Cloud-Free Pass)</option>
                   ) : (
-                    availableScenes.map((sc, idx) => {
-                      const d = sc.datetime?.slice(0, 10) || 'Unknown'
-                      const cld = sc.cloud_cover != null ? `${Math.round(sc.cloud_cover)}% cloud` : 'n/a'
-                      return (
-                        <option key={sc.scene_id} value={sc.scene_id}>
-                          {idx === 0 ? `★ ${d} — Latest (${cld})` : `${d} (${cld})`}
-                        </option>
-                      )
-                    })
+                    <>
+                      <option value="">
+                        ★ {availableScenes[0].datetime?.slice(0, 10)} — Latest ({availableScenes[0].cloud_cover != null ? `${Math.round(availableScenes[0].cloud_cover)}% cloud` : 'n/a'})
+                      </option>
+                      {availableScenes.slice(1).map((sc) => {
+                        const d = sc.datetime?.slice(0, 10) || 'Unknown'
+                        const cld = sc.cloud_cover != null ? `${Math.round(sc.cloud_cover)}% cloud` : 'n/a'
+                        return (
+                          <option key={sc.scene_id} value={sc.scene_id}>
+                            {d} ({cld})
+                          </option>
+                        )
+                      })}
+                    </>
                   )}
                 </select>
                 <select

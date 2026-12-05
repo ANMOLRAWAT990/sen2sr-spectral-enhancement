@@ -58,14 +58,25 @@ def list_stac_scenes(
         kwargs["datetime"] = dt_range
 
     search = client.search(**kwargs)
-    return [
-        {
-            "scene_id": item.id,
-            "datetime": item.properties.get("datetime", ""),
-            "cloud_cover": item.properties.get("eo:cloud_cover", None),
-        }
-        for item in search.items()
-    ]
+    scenes = []
+    seen_dates = set()
+    for item in search.items():
+        nodata_pct = float(item.properties.get("s2:nodata_pixel_percentage") or 0.0)
+        if nodata_pct >= 70.0:
+            continue
+        dt_str = item.properties.get("datetime", "")
+        day = dt_str[:10]
+        if day in seen_dates:
+            continue
+        seen_dates.add(day)
+        scenes.append(
+            {
+                "scene_id": item.id,
+                "datetime": dt_str,
+                "cloud_cover": item.properties.get("eo:cloud_cover", None),
+            }
+        )
+    return scenes
 
 
 def fetch_stac_s2_window(
