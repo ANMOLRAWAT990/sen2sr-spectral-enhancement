@@ -3,14 +3,14 @@ FastAPI backend for Live Sentinel-2 Earth Explorer (Localhost + Render-ready).
 """
 
 import os
-from typing import List
+from typing import List, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from model import SREngine, extract_zip_bounds, parse_copernicus_zip
-from stac_fetcher import fetch_stac_s2_window
+from stac_fetcher import fetch_stac_s2_window, list_stac_scenes
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEIGHTS_DIR = os.path.join(BASE_DIR, "weights")
@@ -43,7 +43,10 @@ PRESET_META = [
 
 class StacRequest(BaseModel):
     bbox: List[float]  # [west, south, east, north]
-    max_cloud: float = 20.0
+    max_cloud: float = 30.0
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    scene_id: Optional[str] = None
 
 
 @app.get("/api/health")
@@ -103,12 +106,36 @@ async def enhance_zip(file: UploadFile = File(...)):
     return res
 
 
+@app.post("/api/stac/scenes")
+def stac_scenes(req: StacRequest):
+    if len(req.bbox) != 4:
+        raise HTTPException(status_code=400, detail="bbox must be [west, south, east, north]")
+    try:
+        scenes = list_stac_scenes(
+            req.bbox,
+            max_cloud=req.max_cloud,
+            start_date=req.start_date,
+            end_date=req.end_date,
+        )
+        return {"scenes": scenes}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"STAC search error: {e}")
+
+
 @app.post("/api/stac/enhance")
 def enhance_stac(req: StacRequest):
     if len(req.bbox) != 4:
         raise HTTPException(status_code=400, detail="bbox must be [west, south, east, north]")
     try:
-        stac_data = fetch_stac_s2_window(req.bbox, max_cloud=req.max_cloud)
+        stac_data = fetch_stac_s2_window(
+            req.bbox,
+            max_cloud=req.max_cloud,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            scene_id=req.scene_id,
+        )
         res = engine.process_cube(stac_data["cube"])
         res["source"] = {
             "type": "stac",

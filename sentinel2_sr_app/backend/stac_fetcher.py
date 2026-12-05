@@ -4,7 +4,7 @@ Enforces <= 1.2 km bounding-box cap and handles PB >= 04.00 (-1000 offset) via S
 """
 
 import math
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import rasterio
@@ -25,9 +25,58 @@ def bbox_km(bbox: List[float]) -> Tuple[float, float]:
     return w_km, h_km
 
 
-def fetch_stac_s2_window(bbox: List[float], max_cloud: float = 20.0) -> Dict:
+def _build_datetime_range(start_date: Optional[str], end_date: Optional[str]) -> Optional[str]:
+    if not start_date and not end_date:
+        return None
+    s = f"{start_date}T00:00:00Z" if start_date else ".."
+    e = f"{end_date}T23:59:59Z" if end_date else ".."
+    return f"{s}/{e}"
+
+
+def list_stac_scenes(
+    bbox: List[float],
+    max_cloud: float = 35.0,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    limit: int = 12,
+) -> List[Dict]:
+    """Lists available Sentinel-2 L2A scenes over bbox sorted newest-first."""
+    w_km, h_km = bbox_km(bbox)
+    if w_km > MAX_BOX_KM or h_km > MAX_BOX_KM:
+        raise ValueError(f"Viewport too large ({w_km:.2f} x {h_km:.2f} km). Zoom in to <= {MAX_BOX_KM} km.")
+
+    client = Client.open(STAC_URL)
+    kwargs = {
+        "collections": ["sentinel-2-l2a"],
+        "bbox": bbox,
+        "query": {"eo:cloud_cover": {"lt": max_cloud}},
+        "sortby": [{"field": "properties.datetime", "direction": "desc"}],
+        "max_items": limit,
+    }
+    dt_range = _build_datetime_range(start_date, end_date)
+    if dt_range:
+        kwargs["datetime"] = dt_range
+
+    search = client.search(**kwargs)
+    return [
+        {
+            "scene_id": item.id,
+            "datetime": item.properties.get("datetime", ""),
+            "cloud_cover": item.properties.get("eo:cloud_cover", None),
+        }
+        for item in search.items()
+    ]
+
+
+def fetch_stac_s2_window(
+    bbox: List[float],
+    max_cloud: float = 20.0,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    scene_id: Optional[str] = None,
+) -> Dict:
     """
-    Fetches the latest cloud-free Sentinel-2 L2A 4-band [B04, B03, B02, B08] window
+    Fetches a cloud-free Sentinel-2 L2A 4-band [B04, B03, B02, B08] window
     over bbox = [west, south, east, north] in EPSG:4326.
     """
     w_km, h_km = bbox_km(bbox)
@@ -35,13 +84,20 @@ def fetch_stac_s2_window(bbox: List[float], max_cloud: float = 20.0) -> Dict:
         raise ValueError(f"Viewport too large ({w_km:.2f} x {h_km:.2f} km). Zoom in to <= {MAX_BOX_KM} km.")
 
     client = Client.open(STAC_URL)
-    search = client.search(
-        collections=["sentinel-2-l2a"],
-        bbox=bbox,
-        query={"eo:cloud_cover": {"lt": max_cloud}},
-        sortby=[{"field": "properties.datetime", "direction": "desc"}],
-        max_items=8,
-    )
+    if scene_id:
+        search = client.search(collections=["sentinel-2-l2a"], ids=[scene_id], max_items=1)
+    else:
+        kwargs = {
+            "collections": ["sentinel-2-l2a"],
+            "bbox": bbox,
+            "query": {"eo:cloud_cover": {"lt": max_cloud}},
+            "sortby": [{"field": "properties.datetime", "direction": "desc"}],
+            "max_items": 8,
+        }
+        dt_range = _build_datetime_range(start_date, end_date)
+        if dt_range:
+            kwargs["datetime"] = dt_range
+        search = client.search(**kwargs)
     items = list(search.items())
     if not items:
         raise ValueError(f"No Sentinel-2 L2A scene found with < {max_cloud}% cloud cover for this area.")

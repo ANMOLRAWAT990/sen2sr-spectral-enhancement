@@ -67,6 +67,14 @@ export default function App() {
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
 
+  // Copernicus-style date & scene filter for the 1 km live box
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
+  const [maxCloud, setMaxCloud] = useState(30)
+  const [availableScenes, setAvailableScenes] = useState([])
+  const [selectedSceneId, setSelectedSceneId] = useState('')
+  const [scenesLoading, setScenesLoading] = useState(false)
+
   // Google-Maps-style autocomplete search
   const [searchQuery, setSearchQuery] = useState('')
   const [suggestions, setSuggestions] = useState([])
@@ -366,17 +374,52 @@ export default function App() {
     }
   }
 
-  async function handleEnhanceLiveView() {
+  async function handleListScenes() {
+    if (!mapRef.current) return
+    setScenesLoading(true)
+    setError('')
+    const bbox = centerBox1Km(mapRef.current.getCenter())
+    try {
+      const r = await fetch(`${API_BASE}/api/stac/scenes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bbox,
+          max_cloud: maxCloud,
+          start_date: startDate || null,
+          end_date: endDate || null,
+        }),
+      })
+      const json = await r.json()
+      if (!r.ok) throw new Error(json.detail || 'Scene search failed')
+      const list = json.scenes || []
+      setAvailableScenes(list)
+      setSelectedSceneId(list[0]?.scene_id || '')
+    } catch (err) {
+      setError(err.message + (backendOnline ? '' : ' — Start FastAPI backend (`uvicorn main:app --port 8000`) first!'))
+    } finally {
+      setScenesLoading(false)
+    }
+  }
+
+  async function handleEnhanceLiveView(overrideSceneId) {
     if (!mapRef.current) return
     setLoading(true)
     setError('')
     setActivePreset('')
     const bbox = centerBox1Km(mapRef.current.getCenter())
+    const targetScene = typeof overrideSceneId === 'string' ? overrideSceneId : selectedSceneId
     try {
       const r = await fetch(`${API_BASE}/api/stac/enhance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bbox, max_cloud: 30 }),
+        body: JSON.stringify({
+          bbox,
+          max_cloud: maxCloud,
+          start_date: startDate || null,
+          end_date: endDate || null,
+          scene_id: targetScene || null,
+        }),
       })
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Live STAC fetch failed')
@@ -562,10 +605,61 @@ export default function App() {
                   </button>
                 </div>
 
-                <button type="button" className="btn-primary" style={{ width: 'auto' }} disabled={loading} onClick={handleEnhanceLiveView}>
+                <button type="button" className="btn-primary" style={{ width: 'auto' }} disabled={loading} onClick={() => handleEnhanceLiveView()}>
                   {loading ? 'Enhancing ~1 km Box...' : 'Fetch & Enhance 1 km Box'}
                 </button>
               </form>
+
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#93a4c3' }}>
+                <span>1 km Box Dates:</span>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => { setStartDate(e.target.value); setSelectedSceneId('') }}
+                  title="Start Date"
+                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
+                />
+                <span>to</span>
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => { setEndDate(e.target.value); setSelectedSceneId('') }}
+                  title="End Date"
+                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
+                />
+                <select
+                  value={maxCloud}
+                  onChange={(e) => setMaxCloud(Number(e.target.value))}
+                  title="Max Cloud Cover"
+                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
+                >
+                  <option value={15}>Cloud ≤ 15%</option>
+                  <option value={30}>Cloud ≤ 30%</option>
+                  <option value={50}>Cloud ≤ 50%</option>
+                  <option value={80}>Cloud ≤ 80%</option>
+                </select>
+                <button type="button" className="pill" disabled={scenesLoading} onClick={handleListScenes}>
+                  {scenesLoading ? 'Checking Passes...' : 'Find Passes'}
+                </button>
+                {availableScenes.length > 0 && (
+                  <select
+                    value={selectedSceneId}
+                    onChange={(e) => {
+                      const sid = e.target.value
+                      setSelectedSceneId(sid)
+                      if (sid) handleEnhanceLiveView(sid)
+                    }}
+                    style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #38bdf8', background: '#0e1525', color: '#e6edf7', fontSize: 12, maxWidth: 260 }}
+                  >
+                    <option value="">Auto (Newest Pass)</option>
+                    {availableScenes.map((sc) => (
+                      <option key={sc.scene_id} value={sc.scene_id}>
+                        {sc.datetime?.slice(0, 10)} ({sc.cloud_cover != null ? `${Math.round(sc.cloud_cover)}% cloud` : 'n/a'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
 
               {stacBounds && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 12, color: '#93a4c3' }}>
