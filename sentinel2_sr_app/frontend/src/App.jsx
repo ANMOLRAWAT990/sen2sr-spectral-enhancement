@@ -67,9 +67,7 @@ export default function App() {
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
 
-  // Copernicus-style date & scene filter for the 1 km live box
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
   const [availableScenes, setAvailableScenes] = useState([])
   const [selectedSceneId, setSelectedSceneId] = useState('')
@@ -374,33 +372,39 @@ export default function App() {
     }
   }
 
-  async function handleListScenes() {
+  async function handleListScenes(silent = false) {
     if (!mapRef.current) return
     setScenesLoading(true)
-    setError('')
+    if (!silent) setError('')
     const bbox = centerBox1Km(mapRef.current.getCenter())
     try {
       const r = await fetch(`${API_BASE}/api/stac/scenes`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bbox,
-          max_cloud: maxCloud,
-          start_date: startDate || null,
-          end_date: endDate || null,
-        }),
+        body: JSON.stringify({ bbox, max_cloud: maxCloud }),
       })
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Scene search failed')
       const list = json.scenes || []
       setAvailableScenes(list)
-      setSelectedSceneId(list[0]?.scene_id || '')
+      if (!list.some((s) => s.scene_id === selectedSceneId)) {
+        setSelectedSceneId(list[0]?.scene_id || '')
+      }
     } catch (err) {
-      setError(err.message + (backendOnline ? '' : ' — Start FastAPI backend (`uvicorn main:app --port 8000`) first!'))
+      if (!silent) {
+        setError(err.message + (backendOnline ? '' : ' — Start FastAPI backend (`uvicorn main:app --port 8000`) first!'))
+      }
     } finally {
       setScenesLoading(false)
     }
   }
+
+  // Auto-load available 5-day Sentinel-2 pass dates when globe + backend are ready or maxCloud changes
+  useEffect(() => {
+    if (tab === 'globe' && mapReady && backendOnline) {
+      handleListScenes(true)
+    }
+  }, [tab, mapReady, backendOnline, maxCloud])
 
   async function handleEnhanceLiveView(overrideSceneId) {
     if (!mapRef.current) return
@@ -416,8 +420,6 @@ export default function App() {
         body: JSON.stringify({
           bbox,
           max_cloud: maxCloud,
-          start_date: startDate || null,
-          end_date: endDate || null,
           scene_id: targetScene || null,
         }),
       })
@@ -611,54 +613,52 @@ export default function App() {
               </form>
 
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#93a4c3' }}>
-                <span>1 km Box Dates:</span>
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => { setStartDate(e.target.value); setSelectedSceneId('') }}
-                  title="Start Date"
-                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
-                />
-                <span>to</span>
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => { setEndDate(e.target.value); setSelectedSceneId('') }}
-                  title="End Date"
-                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
-                />
+                <span>Available Sentinel-2 Date (1 km Box):</span>
+                <select
+                  value={selectedSceneId}
+                  onChange={(e) => {
+                    const sid = e.target.value
+                    setSelectedSceneId(sid)
+                    if (sid) handleEnhanceLiveView(sid)
+                  }}
+                  style={{
+                    padding: '5px 10px',
+                    borderRadius: 6,
+                    border: availableScenes.length > 0 ? '1px solid #38bdf8' : '1px solid #24314d',
+                    background: '#0e1525',
+                    color: '#e6edf7',
+                    fontSize: 12,
+                    minWidth: 230,
+                  }}
+                >
+                  {availableScenes.length === 0 ? (
+                    <option value="">Auto (Newest Cloud-Free Pass)</option>
+                  ) : (
+                    availableScenes.map((sc, idx) => {
+                      const d = sc.datetime?.slice(0, 10) || 'Unknown'
+                      const cld = sc.cloud_cover != null ? `${Math.round(sc.cloud_cover)}% cloud` : 'n/a'
+                      return (
+                        <option key={sc.scene_id} value={sc.scene_id}>
+                          {idx === 0 ? `★ ${d} — Latest (${cld})` : `${d} (${cld})`}
+                        </option>
+                      )
+                    })
+                  )}
+                </select>
                 <select
                   value={maxCloud}
                   onChange={(e) => setMaxCloud(Number(e.target.value))}
                   title="Max Cloud Cover"
-                  style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
+                  style={{ padding: '5px 8px', borderRadius: 6, border: '1px solid #24314d', background: '#0e1525', color: '#e6edf7', fontSize: 12 }}
                 >
                   <option value={15}>Cloud ≤ 15%</option>
                   <option value={30}>Cloud ≤ 30%</option>
                   <option value={50}>Cloud ≤ 50%</option>
                   <option value={80}>Cloud ≤ 80%</option>
                 </select>
-                <button type="button" className="pill" disabled={scenesLoading} onClick={handleListScenes}>
-                  {scenesLoading ? 'Checking Passes...' : 'Find Passes'}
+                <button type="button" className="pill" disabled={scenesLoading} onClick={() => handleListScenes(false)}>
+                  {scenesLoading ? 'Loading Dates...' : 'Refresh Dates'}
                 </button>
-                {availableScenes.length > 0 && (
-                  <select
-                    value={selectedSceneId}
-                    onChange={(e) => {
-                      const sid = e.target.value
-                      setSelectedSceneId(sid)
-                      if (sid) handleEnhanceLiveView(sid)
-                    }}
-                    style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #38bdf8', background: '#0e1525', color: '#e6edf7', fontSize: 12, maxWidth: 260 }}
-                  >
-                    <option value="">Auto (Newest Pass)</option>
-                    {availableScenes.map((sc) => (
-                      <option key={sc.scene_id} value={sc.scene_id}>
-                        {sc.datetime?.slice(0, 10)} ({sc.cloud_cover != null ? `${Math.round(sc.cloud_cover)}% cloud` : 'n/a'})
-                      </option>
-                    ))}
-                  </select>
-                )}
               </div>
 
               {stacBounds && (

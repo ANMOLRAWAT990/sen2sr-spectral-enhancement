@@ -38,7 +38,7 @@ def list_stac_scenes(
     max_cloud: float = 35.0,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    limit: int = 12,
+    limit: int = 25,
 ) -> List[Dict]:
     """Lists available Sentinel-2 L2A scenes over bbox sorted newest-first."""
     w_km, h_km = bbox_km(bbox)
