@@ -66,6 +66,7 @@ export default function App() {
   const [stacBounds, setStacBounds] = useState(null) // [[s,w],[n,e]]
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
+  const [mapZoom, setMapZoom] = useState(2.1)
 
   // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
@@ -167,8 +168,8 @@ export default function App() {
     if (tab !== 'globe' || !mapContainerRef.current) return
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      center: [77.9949, 30.2686],
-      zoom: 15.2,
+      center: [78.9629, 22.5],
+      zoom: 2.1,
       pitch: 0,
       style: {
         version: 8,
@@ -215,6 +216,7 @@ export default function App() {
     const activateMap = () => {
       setMapReady(true)
       const syncBox = () => {
+        setMapZoom(map.getZoom())
         const bbox = centerBox1Km(map.getCenter())
         // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
@@ -679,25 +681,48 @@ export default function App() {
 
               <div style={{ position: 'relative' }}>
                 <div ref={mapContainerRef} className="map-box" />
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: '50%',
-                    top: '50%',
-                    width: boxPx.w,
-                    height: boxPx.h,
-                    transform: 'translate(-50%, -50%)',
-                    border: '2.5px solid #f59e0b',
-                    background: 'rgba(245, 158, 11, 0.08)',
-                    pointerEvents: 'none',
-                    zIndex: 10,
-                    boxShadow: '0 0 0 1px rgba(0,0,0,0.45)',
-                  }}
-                >
-                  <span style={{ position: 'absolute', top: -20, left: 0, background: '#0b101b', color: '#f59e0b', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, border: '1px solid #f59e0b' }}>
-                    ~1 km × 1 km SR Target
-                  </span>
-                </div>
+                {mapZoom >= 11.5 ? (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: '50%',
+                      top: '50%',
+                      width: boxPx.w,
+                      height: boxPx.h,
+                      transform: 'translate(-50%, -50%)',
+                      border: '2.5px solid #f59e0b',
+                      background: 'rgba(245, 158, 11, 0.08)',
+                      pointerEvents: 'none',
+                      zIndex: 10,
+                      boxShadow: '0 0 0 1px rgba(0,0,0,0.45)',
+                    }}
+                  >
+                    <span style={{ position: 'absolute', top: -20, left: 0, background: '#0b101b', color: '#f59e0b', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, border: '1px solid #f59e0b' }}>
+                      ~1 km × 1 km SR Target
+                    </span>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: 14,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      background: 'rgba(11, 16, 27, 0.86)',
+                      color: '#f59e0b',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: '5px 12px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                      pointerEvents: 'none',
+                      zIndex: 10,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Search a city, pick a preset, or zoom in to lock ~1 km × 1 km target
+                  </div>
+                )}
               </div>
 
               {stacBounds && data && (

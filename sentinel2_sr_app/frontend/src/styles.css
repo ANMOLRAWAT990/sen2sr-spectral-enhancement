@@ -85,6 +85,30 @@ body {
 
 @media (max-width: 960px) {
   .main-grid { grid-template-columns: 1fr; }
+  .viewer { order: -1; padding: 10px; }
+  .sidebar {
+    order: 1;
+    border-right: none;
+    border-top: 1px solid var(--border);
+    padding: 10px;
+  }
+  .topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .brand h1 { font-size: 14px; }
+  .controls {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .controls::-webkit-scrollbar { display: none; }
+  .pill-group { flex-shrink: 0; }
+  .pill { padding: 5px 8px; font-size: 11px; white-space: nowrap; }
+  .map-box { height: clamp(320px, 54vh, 480px); }
+  .search-wrap { min-width: 0; flex: 1 1 100%; }
 }
 
 .sidebar {
