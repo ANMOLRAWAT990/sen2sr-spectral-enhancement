@@ -47,3 +47,8 @@ Thumbs.db
 .vscode/
 .idea/
 *.lnk
+
+# Local scratch & paper files (keep local only, exclude from GitHub)
+scratch/
+docs/IEEE_PAPER_FINAL.tex
+docs/IEEE_PAPER_DRAFT.md

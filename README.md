@@ -60,10 +60,13 @@ Following a comprehensive audit of the baseline pipeline, the following core cor
 sen2sr-spectral-enhancement/
 ├── CHANGELOG.md                                   # Comprehensive audit & fix history
 ├── README.md                                      # Project overview & documentation
-├── requirements.txt                               # Dependencies
+├── requirements.txt                               # Notebook / training dependencies
 ├── docs/
+│   ├── 04c_EXPERIMENT_SUMMARY.md                  # ResidualSR spectral ablation summary
 │   ├── COPERNICUS_DOWNLOAD_GUIDE.md               # Guide to exporting Copernicus scenes
-│   └── LITERATURE_REVIEW.md                       # Theoretical & mathematical foundations
+│   ├── DEPLOYMENT_ARCHITECTURE_PLAN.md            # Web app & STAC architecture notes
+│   ├── LITERATURE_REVIEW.md                       # Theoretical & mathematical foundations
+│   └── PROJECT_PROGRESS_AND_ANALYTICS_REPORT.md   # Milestones & experiment analytics
 ├── notebooks/
 │   ├── 01_data_preparation/                       # Download & extraction of SEN2NAIP & WorldStrat
 │   ├── 02_baseline_inference/                     # Pretrained SEN2SR Lite & Full verification
@@ -71,31 +74,36 @@ sen2sr-spectral-enhancement/
 │   ├── 04_finetuning_experiments/
 │   │   ├── Train_SEN2SR_Lite_Compound_Loss.ipynb  # Lite fine-tuning with shift-tolerant loss
 │   │   ├── SEN2SR_Baseline_vs_Finetuned_Comparison.ipynb # Dual-section benchmark & Copernicus eval
-│   │   └── 04b_Lite_Adversarial_Finetune.ipynb    # PatchGAN adversarial fine-tuning
-│   ├── 05_ultra_highres_1m_experiments/           # [ARCHIVED/DEPRECATED] Sub-2m experiments
-│   │   └── README.md
-│   ├── 06_full_model_experiments/
-│   │   ├── Train_SEN2SR_Full_Compound_Loss.ipynb  # Full MambaSR fine-tuning with PyTorch fallback
-│   │   ├── SEN2SR_Full_Baseline_vs_Finetuned_Comparison.ipynb # 10-band benchmark & Copernicus eval
-│   │   └── README.md
-│   └── 07_cascaded_1.5m_vhr_experiments/          # [ARCHIVED/DEPRECATED] 1.5m VHR experiments
-│       └── README.md
-└── results/
-    ├── README.md                                  # Figure descriptions & metric summaries
-    └── test_scenes.json                           # Canonical held-out test scene split
+│   │   ├── SEN2SR_Lite_Production_Pipeline.ipynb  # End-to-end production inference pipeline
+│   │   ├── 04b_Lite_Adversarial_Finetune.ipynb    # PatchGAN adversarial fine-tuning
+│   │   ├── 04c_Lite_ResidualSR_Cache_And_LSGAN.ipynb # Spectral-preserving ResidualSR (04c)
+│   │   ├── 04d_Lite_ResidualSR_Perceptual_Sharp_LSGAN.ipynb # Perceptual Balanced ResidualSR (04d)
+│   │   ├── 04e_Final_Paper_Results_And_Benchmarks.ipynb # Final benchmark tables & figures
+│   │   └── 04f_Lite_ResidualSR_RaGAN_Frequency.ipynb # RaGAN + FFT sharpest ResidualSR (04f)
+│   ├── 05_ultra_highres_1m_experiments/           # [ARCHIVED] Sub-2m experiments
+│   ├── 06_full_model_experiments/                 # MambaSR full-band & 06c perceptual runs
+│   └── 07_cascaded_1.5m_vhr_experiments/          # [ARCHIVED] 1.5m VHR experiments
+├── results/
+│   ├── README.md                                  # Figure descriptions & metric summaries
+│   └── *.png / *.csv                              # Saved benchmark plots and CSV metrics
+├── scripts/
+│   └── extract_worldstrat.py                      # WorldStrat dataset extraction helper
+└── sentinel2_sr_app/                              # Live 3D Earth Explorer (React + FastAPI)
+    ├── README.md                                  # Localhost & Vercel/Render deployment guide
+    ├── backend/                                   # FastAPI, ResidualSR weights, STAC COG reader
+    └── frontend/                                  # React + Vite + MapLibre GL 3D Globe UI
 ```
 
 ---
 
 ## 4. Model Tiers
 
-| Feature | SEN2SR Lite (`04`) | Full Model `MambaSR` (`06`) | Adversarial `04b` (`04b`) |
-| :--- | :--- | :--- | :--- |
-| **Architecture** | `CNNSR` (6 ResBlocks, 24 ch) | `MambaSR` (SSM, 6 stages × 8 blocks) | `CNNSR` + Spectral PatchGAN |
-| **Target Scale** | 10m $\rightarrow$ 2.5m (4×) | 10m $\rightarrow$ 2.5m (4×, 10 bands) | 10m $\rightarrow$ 2.5m (4×) |
-| **Loss Function** | Shift-Tolerant Compound Loss | Shift-Tolerant Compound Loss | Compound + VGG + PatchGAN |
-| **Colab Compatibility**| T4 GPU (Fast, ~4 min) | T4 GPU (Pure-PyTorch SSM Fallback) | T4 GPU (10 Epochs, ~8 min) |
-| **Recommended Use**| General deployment & edge devices | Maximum spectral representation | Sharpest visual edge definition |
+| Feature | `04c` Spectral | `04d` Balanced | `04f` Sharpest | Full `MambaSR` (`06` / `06c`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Architecture** | `ResidualSR` (RDB) | `ResidualSR` (RDB) | `ResidualSR` (RDB) | `MambaSR` (SSM, 10 bands) |
+| **Target Scale** | 10m $\rightarrow$ 2.5m (4×) | 10m $\rightarrow$ 2.5m (4×) | 10m $\rightarrow$ 2.5m (4×) | 10m $\rightarrow$ 2.5m (4×) |
+| **Loss Function** | Shift-Tolerant Spectral + LSGAN | Perceptual + Spectral LSGAN | RaGAN + FFT Frequency | Compound / Perceptual LSGAN |
+| **Recommended Use** | Maximum spectral & NDVI fidelity | Balanced visual + radiometric SR | Sharpest urban edge definition | Full 10-band spectral research |
 
 ---
 
@@ -104,23 +112,29 @@ sen2sr-spectral-enhancement/
 Every notebook is designed to run **top-to-bottom with zero manual code edits** and fail loudly on contract violations.
 
 ### Recommended Workflow:
-1. **Train SEN2SR Lite:**
-   Open and execute `notebooks/04_finetuning_experiments/Train_SEN2SR_Lite_Compound_Loss.ipynb`.
-   - Runs audit cell (T1), creates scene-level split (T2), trains for 15 epochs with shift-tolerant compound loss (T3).
-   - Saves `Results/sen2sr_lite_compound_best.pth` and `Results/test_scenes.json`.
-2. **Benchmark Lite vs Baseline:**
-   Open and execute `notebooks/04_finetuning_experiments/SEN2SR_Baseline_vs_Finetuned_Comparison.ipynb`.
-   - Evaluates $N=6$ held-out patches with shared contrast stretch against real NAIP ground truth.
-   - Displays 3× zooms, spatial error difference maps, and sanity benchmark table (PSNR/SSIM/NDVI-MAE).
-   - Runs full-scene Copernicus Hann-window inference in Section 2.
-3. **(Optional) Run Adversarial Step:**
-   Open and execute `notebooks/04_finetuning_experiments/04b_Lite_Adversarial_Finetune.ipynb` to train the PatchGAN refiner.
-4. **Train & Evaluate Full Model:**
-   Execute `notebooks/06_full_model_experiments/Train_SEN2SR_Full_Compound_Loss.ipynb` and `SEN2SR_Full_Baseline_vs_Finetuned_Comparison.ipynb`.
+1. **Baseline & Compound Loss (`04`):**
+   Execute `notebooks/04_finetuning_experiments/Train_SEN2SR_Lite_Compound_Loss.ipynb` and `SEN2SR_Baseline_vs_Finetuned_Comparison.ipynb`.
+2. **ResidualSR Progression (`04c` → `04d` → `04f`):**
+   Execute `04c_Lite_ResidualSR_Cache_And_LSGAN.ipynb`, `04d_Lite_ResidualSR_Perceptual_Sharp_LSGAN.ipynb`, and `04f_Lite_ResidualSR_RaGAN_Frequency.ipynb` to train and export the 3 deployment checkpoints.
+3. **Final Benchmarks (`04e`):**
+   Execute `04e_Final_Paper_Results_And_Benchmarks.ipynb` for consolidated evaluation tables and figures.
+4. **Full 10-Band Model (`06`):**
+   Execute `notebooks/06_full_model_experiments/Train_SEN2SR_Full_Compound_Loss.ipynb`, `SEN2SR_Full_Baseline_vs_Finetuned_Comparison.ipynb`, and `06c_Full_MambaSR_Perceptual_Sharp_LSGAN.ipynb`.
 
 ---
 
-## 6. Citation & Acknowledgments
+## 6. Live 3D Earth Explorer Web App (`sentinel2_sr_app/`)
+
+The repository includes a full-stack **Sentinel-2 4× Live Earth Explorer** combining **React + MapLibre GL 3D Globe** with a **FastAPI** backend (`04c` / `04d` / `04f` + live `α` Crossfade):
+- **Live AWS Earth Search STAC COG Streaming** (`~1 km × 1 km` box, 5-day available pass dropdown, cloud filter).
+- **Esri High-Res Reference Crop (`High-Res Ref`)** & **Before/After Swipe** inside both live globe scenes and offline Indian presets.
+- **Copernicus `.zip` GeoTIFF Upload** with automatic WGS84 bounds extraction and `RGB / NIR / NDVI / Diff` inspection.
+
+See [sentinel2_sr_app/README.md](sentinel2_sr_app/README.md) for localhost startup and **Vercel + Render** deployment steps.
+
+---
+
+## 7. Citation & Acknowledgments
 
 - **SEN2SR:** Taco Foundation ([Hugging Face Model Hub](https://huggingface.co/tacofoundation/SEN2SR)).
 - **SEN2NAIP Dataset:** Coincident Sentinel-2 and USDA NAIP aerial photography.
