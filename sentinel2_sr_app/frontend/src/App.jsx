@@ -41,6 +41,28 @@ function boxToGeoJson(bbox) {
   }
 }
 
+function getRealtimeSunVector(viewLng, viewLat, now = new Date()) {
+  const utcHours = now.getUTCHours() + now.getUTCMinutes() / 60 + now.getUTCSeconds() / 3600
+  const sunLng = ((12 - utcHours) * 15 + 540) % 360 - 180
+  const startOfYear = new Date(Date.UTC(now.getUTCFullYear(), 0, 1))
+  const dayOfYear = Math.floor((now - startOfYear) / 86400000) + 1
+  const sunLat = -23.44 * Math.cos((2 * Math.PI * (dayOfYear + 10)) / 365)
+
+  const dLng = (((sunLng - viewLng + 540) % 360) - 180) * (Math.PI / 180)
+  const phi1 = (viewLat * Math.PI) / 180
+  const phi2 = (sunLat * Math.PI) / 180
+  // East/North direction of the sun relative to camera center
+  const sx = Math.sin(dLng) * Math.cos(phi2)
+  const sy = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLng)
+  const norm = Math.hypot(sx, sy) || 1
+  return {
+    dx: sx / norm,
+    dy: sy / norm,
+    sunLng,
+    sunLat,
+  }
+}
+
 export default function App() {
   const [tab, setTab] = useState('globe') // Default to 3D Globe Explorer!
   const [modelKey, setModelKey] = useState('04f')
@@ -67,6 +89,8 @@ export default function App() {
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
   const [mapZoom, setMapZoom] = useState(2.1)
+  const [viewCenter, setViewCenter] = useState({ lng: 78.9629, lat: 22.5 })
+  const [sunTick, setSunTick] = useState(() => Date.now())
 
   // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
@@ -78,6 +102,12 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [suggestions, setSuggestions] = useState([])
   const [showDropdown, setShowDropdown] = useState(false)
+
+  // Update real-time Sun position every 60s
+  useEffect(() => {
+    const id = setInterval(() => setSunTick(Date.now()), 60000)
+    return () => clearInterval(id)
+  }, [])
 
   // Initial load: static presets + backend health
   useEffect(() => {
@@ -174,6 +204,12 @@ export default function App() {
       style: {
         version: 8,
         projection: { type: 'globe' },
+        sky: {
+          'sky-color': 'rgba(0, 0, 0, 0)',
+          'horizon-color': '#38bdf8',
+          'fog-color': 'rgba(15, 23, 42, 0)',
+          'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.72, 5, 0.25, 7, 0],
+        },
         sources: {
           esri: {
             type: 'raster',
@@ -216,8 +252,10 @@ export default function App() {
     const activateMap = () => {
       setMapReady(true)
       const syncBox = () => {
+        const c = map.getCenter()
         setMapZoom(map.getZoom())
-        const bbox = centerBox1Km(map.getCenter())
+        setViewCenter({ lng: c.lng, lat: c.lat })
+        const bbox = centerBox1Km(c)
         // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
         const pSE = map.project([bbox[2], bbox[1]])
@@ -679,8 +717,48 @@ export default function App() {
                 </div>
               )}
 
-              <div style={{ position: 'relative' }}>
+              <div style={{ position: 'relative', overflow: 'hidden', borderRadius: 10 }}>
                 <div ref={mapContainerRef} className="map-box" />
+                {mapZoom < 5.5 && (() => {
+                  const sun = getRealtimeSunVector(viewCenter.lng, viewCenter.lat, new Date(sunTick))
+                  const sunX = 50 + sun.dx * 39
+                  const sunY = 50 - sun.dy * 39
+                  const shadeX = 50 - sun.dx * 22
+                  const shadeY = 50 + sun.dy * 22
+                  const shadeAlpha = Math.max(0, Math.min(0.28, (5.5 - mapZoom) * 0.08))
+                  const sunOpacity = Math.max(0, Math.min(1, (5.5 - mapZoom) / 2.2))
+                  return (
+                    <>
+                      {/* Gentle orbital day/night limb shading — fades completely to 0 when zoomed in */}
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          pointerEvents: 'none',
+                          zIndex: 4,
+                          background: `radial-gradient(circle at ${shadeX}% ${shadeY}%, rgba(2, 6, 18, ${shadeAlpha}) 10%, rgba(2, 6, 18, ${shadeAlpha * 0.45}) 42%, transparent 72%)`,
+                        }}
+                      />
+                      {/* Small, realistic real-time Sun disc + soft corona in space */}
+                      <div
+                        title={`Real-time Sun (${sun.sunLat.toFixed(1)}°, ${sun.sunLng.toFixed(1)}°)`}
+                        style={{
+                          position: 'absolute',
+                          left: `${sunX}%`,
+                          top: `${sunY}%`,
+                          width: 96,
+                          height: 96,
+                          transform: 'translate(-50%, -50%)',
+                          borderRadius: '50%',
+                          pointerEvents: 'none',
+                          zIndex: 3,
+                          opacity: sunOpacity,
+                          background: 'radial-gradient(circle, rgba(255,253,240,1) 0%, rgba(255,228,150,0.9) 7%, rgba(255,196,90,0.38) 20%, rgba(255,180,70,0.08) 46%, transparent 72%)',
+                        }}
+                      />
+                    </>
+                  )
+                })()}
                 {mapZoom >= 11.5 ? (
                   <div
                     style={{
