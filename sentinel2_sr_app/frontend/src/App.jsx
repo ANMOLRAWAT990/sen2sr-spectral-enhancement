@@ -66,8 +66,7 @@ export default function App() {
   const [stacBounds, setStacBounds] = useState(null) // [[s,w],[n,e]]
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
-  const [mapZoom, setMapZoom] = useState(1.75)
-  const [spaceOffset, setSpaceOffset] = useState({ x: 0, y: 0 })
+  const [mapZoom, setMapZoom] = useState(1.85)
 
   // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
@@ -170,7 +169,7 @@ export default function App() {
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
       center: [78.9629, 22.5],
-      zoom: 1.75,
+      zoom: 1.85,
       pitch: 0,
       style: {
         version: 8,
@@ -223,10 +222,8 @@ export default function App() {
     const activateMap = () => {
       setMapReady(true)
       const syncBox = () => {
-        const c = map.getCenter()
         setMapZoom(map.getZoom())
-        setSpaceOffset({ x: -(c.lng - 78.9629) * 2.8, y: (c.lat - 22.5) * 2.8 })
-        const bbox = centerBox1Km(c)
+        const bbox = centerBox1Km(map.getCenter())
         // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
         const pSE = map.project([bbox[2], bbox[1]])
@@ -689,41 +686,8 @@ export default function App() {
               )}
 
               <div style={{ position: 'relative', overflow: 'hidden', borderRadius: 10 }}>
-                <div
-                  className="space-backdrop"
-                  style={{
-                    backgroundPosition: `${spaceOffset.x}px ${spaceOffset.y}px`,
-                  }}
-                >
-                  {mapZoom < 5.5 && (
-                    <div
-                      style={{
-                        position: 'absolute',
-                        right: '11%',
-                        top: '15%',
-                        width: 86,
-                        height: 86,
-                        transform: `translate(calc(50% + ${(spaceOffset.x * 0.35).toFixed(1)}px), calc(-50% + ${(spaceOffset.y * 0.35).toFixed(1)}px))`,
-                        borderRadius: '50%',
-                        pointerEvents: 'none',
-                        opacity: Math.max(0, Math.min(1, (5.5 - mapZoom) / 2.2)),
-                        background: 'radial-gradient(circle, rgba(255,253,242,1) 0%, rgba(255,230,158,0.9) 8%, rgba(255,198,96,0.36) 22%, rgba(255,180,70,0.08) 48%, transparent 72%)',
-                      }}
-                    />
-                  )}
-                </div>
+                <div className="space-backdrop" />
                 <div ref={mapContainerRef} className="map-box" />
-                {mapZoom < 5.5 && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      pointerEvents: 'none',
-                      zIndex: 4,
-                      background: `radial-gradient(circle at 22% 78%, rgba(2, 6, 18, ${Math.max(0, Math.min(0.22, (5.5 - mapZoom) * 0.065))}) 8%, rgba(2, 6, 18, ${Math.max(0, Math.min(0.22, (5.5 - mapZoom) * 0.065)) * 0.45}) 40%, transparent 72%)`,
-                    }}
-                  />
-                )}
                 {mapZoom >= 11.5 ? (
                   <div
                     style={{
