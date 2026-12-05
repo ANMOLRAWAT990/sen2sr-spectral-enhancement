@@ -118,7 +118,12 @@ def fetch_stac_s2_window(
         raw_bands, scales, offsets = [], [], []
         target_hw = None
         valid_tile = True
-        with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", AWS_NO_SIGN_REQUEST="YES"):
+        with rasterio.Env(
+            GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+            AWS_NO_SIGN_REQUEST="YES",
+            GDAL_CACHEMAX="16",
+            CPL_VSIL_CURL_CHUNK_SIZE="131072",
+        ):
             for bk in band_keys:
                 asset = item.assets[bk]
                 href = asset.href

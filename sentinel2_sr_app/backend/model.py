@@ -217,15 +217,21 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
 class SREngine:
     def __init__(self, weights_dir: str):
         self.device = "cpu (onnx)"
-        self.models: Dict[str, ort.InferenceSession] = {}
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        opts.enable_mem_pattern = False
+        self.model_paths: Dict[str, str] = {}
+        self.models: Dict[str, str] = {}
         for key, fn in [("04c", "resSR_04c.onnx"), ("04d", "resSR_04d.onnx"), ("04f", "resSR_04f.onnx")]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
-                self.models[key] = ort.InferenceSession(p, sess_options=opts, providers=["CPUExecutionProvider"])
+                self.model_paths[key] = p
+                self.models[key] = fn
+
+    def _open_session(self, path: str) -> ort.InferenceSession:
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.enable_mem_pattern = False
+        opts.enable_cpu_mem_arena = False
+        return ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
 
     def process_cube(self, lr_np: np.ndarray) -> Dict:
         t0 = time.perf_counter()
@@ -254,9 +260,12 @@ class SREngine:
             },
         }
 
-        for key, sess in self.models.items():
+        for key, path in self.model_paths.items():
             tm0 = time.perf_counter()
+            sess = self._open_session(path)
             sr_np = run_tiled_sr(sess, lr_np)
+            del sess
+            gc.collect()
             ms = round((time.perf_counter() - tm0) * 1000.0, 1)
             results["models"][key] = {
                 "label": {"04c": "04c Spectral Faithful", "04d": "04d Balanced LSGAN", "04f": "04f Sharpest RaGAN+FFT"}[key],
@@ -265,7 +274,7 @@ class SREngine:
                 "latency_ms": ms,
             }
             del sr_np
+            gc.collect()
 
-        gc.collect()
         results["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
         return results
