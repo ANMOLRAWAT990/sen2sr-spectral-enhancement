@@ -224,8 +224,8 @@ export default function App() {
         layers: [
           { id: 'layer-esri', type: 'raster', source: 'esri', layout: { visibility: 'none' } },
           { id: 'layer-s2cloudless', type: 'raster', source: 's2cloudless', layout: { visibility: 'visible' } },
-          { id: 'layer-gibs-ndvi', type: 'raster', source: 'gibs_ndvi', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.92 } },
-          { id: 'layer-gibs-nir', type: 'raster', source: 'gibs_nir', layout: { visibility: 'none' } },
+          { id: 'layer-gibs-ndvi', type: 'raster', source: 'gibs_ndvi', layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.92, 8, 0.85, 11, 0.45, 15, 0.35] } },
+          { id: 'layer-gibs-nir', type: 'raster', source: 'gibs_nir', layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 0, 0.95, 8, 0.85, 11, 0.45, 15, 0.35] } },
           { id: 'layer-roads', type: 'raster', source: 'roads', layout: { visibility: 'visible' } },
           { id: 'layer-labels', type: 'raster', source: 'labels', layout: { visibility: 'visible' } },
         ],
@@ -274,7 +274,7 @@ export default function App() {
     const map = mapRef.current
     if (!map || !mapReady) return
     map.setLayoutProperty('layer-esri', 'visibility', baseStyle === 'esri' ? 'visible' : 'none')
-    map.setLayoutProperty('layer-s2cloudless', 'visibility', (baseStyle === 's2cloudless' || baseStyle === 'ndvi') ? 'visible' : 'none')
+    map.setLayoutProperty('layer-s2cloudless', 'visibility', (baseStyle === 's2cloudless' || baseStyle === 'ndvi' || baseStyle === 'nir') ? 'visible' : 'none')
     map.setLayoutProperty('layer-gibs-ndvi', 'visibility', baseStyle === 'ndvi' ? 'visible' : 'none')
     map.setLayoutProperty('layer-gibs-nir', 'visibility', baseStyle === 'nir' ? 'visible' : 'none')
     map.setLayoutProperty('layer-labels', 'visibility', showLabels ? 'visible' : 'none')
@@ -810,7 +810,7 @@ export default function App() {
           )}
 
           <div className="footer-note">
-            Contains modified Copernicus Sentinel data · ResidualSR (04c / 04d / 04f) · Localhost Prototype
+            Contains modified Copernicus Sentinel data · ResidualSR (04c / 04d / 04f) · Sentinel-2 4× Live Earth Explorer
           </div>
         </main>
       </div>
