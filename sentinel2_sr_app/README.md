@@ -37,18 +37,16 @@ npm run dev
 
 ---
 
-## 2. Cloud Deployment (Render + Vercel)
+## 2. Free Cloud Deployment (Hugging Face Spaces + Vercel)
 
-### Backend on Render (`sentinel2_sr_app/backend`)
-Configured via `backend/render.yaml`:
-- **Root Directory:** `sentinel2_sr_app/backend`
-- **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- **Environment Variable:** `FRONTEND_ORIGIN=https://<your-vercel-domain>.vercel.app`
-- **Note:** PyTorch + `rasterio` (GDAL) + 3 models exceed Render Free's `512 MB` RAM limit; use Render **Standard (`2 GB` RAM)** or a **Hugging Face Spaces Docker (`16 GB` RAM free)** instance.
+### Backend on Hugging Face Spaces (Free `16 GB RAM` / Docker)
+1. Create a new Space at [huggingface.co/new-space](https://huggingface.co/new-space) with **SDK: Docker** and **Hardware: CPU basic (Free, 16 GB RAM)**.
+2. Upload the contents of `sentinel2_sr_app/backend/` (`Dockerfile`, `requirements.txt`, `main.py`, `model.py`, `stac_fetcher.py`, `weights/`, `presets/`) to the Space repo.
+3. In Space **Settings → Variables & secrets**, add `FRONTEND_ORIGIN=https://<your-vercel-domain>.vercel.app`.
+4. Your API runs on port `7860` and will be live at `https://<hf-username>-<space-name>.hf.space/api/health`.
 
-### Frontend on Vercel (`sentinel2_sr_app/frontend`)
+### Frontend on Vercel (Free)
 Configured via `frontend/vercel.json`:
 - **Root Directory:** `sentinel2_sr_app/frontend`
 - **Framework Preset:** `Vite` (`npm run build` → `dist`)
-- **Environment Variable:** `VITE_API_BASE=https://<your-backend-url>` (no trailing slash)
+- **Environment Variable:** `VITE_API_BASE=https://<hf-username>-<space-name>.hf.space` (no trailing slash)
