@@ -20,11 +20,19 @@ const VIEW_OPTIONS = [
   { id: 'diff', label: 'Diff |SR − Native|' },
 ]
 
-function centerBox1Km(center) {
+const BOX_SIZE_OPTIONS = [
+  { id: '0.35', label: '350 m (Micro · ~35px)', shortLabel: '350 m', halfKm: 0.175 },
+  { id: '0.5', label: '500 m (Campus · ~50px)', shortLabel: '500 m', halfKm: 0.25 },
+  { id: '0.75', label: '750 m (District · ~75px)', shortLabel: '750 m', halfKm: 0.375 },
+  { id: '1.0', label: '1 km (Balanced · ~96px)', shortLabel: '1 km', halfKm: 0.48 },
+  { id: '1.2', label: '1.2 km (Max Tiled · ~120px)', shortLabel: '1.2 km', halfKm: 0.60 },
+]
+
+function centerBox(center, halfKm = 0.48) {
   const lat = center.lat
   const lon = center.lng
-  const dLat = 0.48 / 111.32
-  const dLon = 0.48 / (111.32 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)))
+  const dLat = halfKm / 111.32
+  const dLon = halfKm / (111.32 * Math.max(0.1, Math.cos((lat * Math.PI) / 180)))
   return [lon - dLon, lat - dLat, lon + dLon, lat + dLat]
 }
 
@@ -68,6 +76,10 @@ export default function App() {
   const [highResUrl, setHighResUrl] = useState('')
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
   const [mapZoom, setMapZoom] = useState(1.85)
+  const [boxSizeId, setBoxSizeId] = useState('1.0')
+  const activeBox = BOX_SIZE_OPTIONS.find((b) => b.id === boxSizeId) || BOX_SIZE_OPTIONS[3]
+  const boxHalfKmRef = useRef(activeBox.halfKm)
+  boxHalfKmRef.current = activeBox.halfKm
 
   // Copernicus-style available pass date selector for the 1 km live box
   const [maxCloud, setMaxCloud] = useState(30)
@@ -240,8 +252,8 @@ export default function App() {
       setMapReady(true)
       const syncBox = () => {
         setMapZoom(map.getZoom())
-        const bbox = centerBox1Km(map.getCenter())
-        // Compute exact screen pixel size of the 1 km box for the single crisp CSS reticle
+        const bbox = centerBox(map.getCenter(), boxHalfKmRef.current)
+        // Compute exact screen pixel size of the selected live box for the crisp CSS reticle
         const pNW = map.project([bbox[0], bbox[3]])
         const pSE = map.project([bbox[2], bbox[1]])
         const pw = Math.max(24, Math.min(520, Math.abs(pSE.x - pNW.x)))
@@ -269,6 +281,18 @@ export default function App() {
       mapRef.current = null
     }
   }, [tab])
+
+  // Recompute reticle size cleanly whenever user changes Box Size selector
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !mapReady) return
+    const bbox = centerBox(map.getCenter(), activeBox.halfKm)
+    const pNW = map.project([bbox[0], bbox[3]])
+    const pSE = map.project([bbox[2], bbox[1]])
+    const pw = Math.max(24, Math.min(520, Math.abs(pSE.x - pNW.x)))
+    const ph = Math.max(24, Math.min(520, Math.abs(pSE.y - pNW.y)))
+    setBoxPx({ w: Math.round(pw), h: Math.round(ph) })
+  }, [boxSizeId, mapReady, activeBox.halfKm])
 
   // Sync base satellite style & place labels
   useEffect(() => {
@@ -395,7 +419,7 @@ export default function App() {
     if (!mapRef.current) return
     setScenesLoading(true)
     if (!silent) setError('')
-    const bbox = centerBox1Km(mapRef.current.getCenter())
+    const bbox = centerBox(mapRef.current.getCenter(), boxHalfKmRef.current)
     try {
       const r = await fetch(`${API_BASE}/api/stac/scenes`, {
         method: 'POST',
@@ -440,7 +464,7 @@ export default function App() {
     setLoading(true)
     setError('')
     setActivePreset('')
-    const bbox = centerBox1Km(mapRef.current.getCenter())
+    const bbox = centerBox(mapRef.current.getCenter(), boxHalfKmRef.current)
     const targetScene = typeof overrideSceneId === 'string' ? overrideSceneId : selectedSceneId
     try {
       const r = await fetch(`${API_BASE}/api/stac/enhance`, {
@@ -643,12 +667,33 @@ export default function App() {
                 </div>
 
                 <button type="button" className="btn-primary" style={{ width: 'auto' }} disabled={loading} onClick={() => handleEnhanceLiveView()}>
-                  {loading ? 'Enhancing ~1 km Box...' : 'Fetch & Enhance 1 km Box'}
+                  {loading ? `Enhancing ${activeBox.shortLabel} Box...` : `Fetch & Enhance ${activeBox.shortLabel} Box`}
                 </button>
               </form>
 
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#93a4c3' }}>
-                <span>Available Sentinel-2 Date (1 km Box):</span>
+                <span>Box:</span>
+                <select
+                  value={boxSizeId}
+                  onChange={(e) => setBoxSizeId(e.target.value)}
+                  title="Target Capture Box Size"
+                  style={{
+                    padding: '5px 8px',
+                    borderRadius: 6,
+                    border: '1px solid #f59e0b',
+                    background: '#0e1525',
+                    color: '#fcd34d',
+                    fontSize: 12,
+                    fontWeight: 600,
+                  }}
+                >
+                  {BOX_SIZE_OPTIONS.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.label}
+                    </option>
+                  ))}
+                </select>
+                <span>Pass Date:</span>
                 <select
                   value={selectedSceneId}
                   onChange={(e) => {
@@ -729,8 +774,8 @@ export default function App() {
                       boxShadow: '0 0 0 1px rgba(0,0,0,0.45)',
                     }}
                   >
-                    <span style={{ position: 'absolute', top: -20, left: 0, background: '#0b101b', color: '#f59e0b', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, border: '1px solid #f59e0b' }}>
-                      ~1 km × 1 km SR Target
+                    <span style={{ position: 'absolute', top: -20, left: 0, background: '#0b101b', color: '#f59e0b', fontSize: 10, fontWeight: 700, padding: '2px 6px', borderRadius: 4, border: '1px solid #f59e0b', whiteSpace: 'nowrap' }}>
+                      {activeBox.shortLabel} × {activeBox.shortLabel} SR Target
                     </span>
                   </div>
                 ) : (
@@ -752,7 +797,7 @@ export default function App() {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    Search a city, pick a preset, or zoom in to lock ~1 km × 1 km target
+                    Search a city, pick a preset, or zoom in to lock {activeBox.shortLabel} × {activeBox.shortLabel} target
                   </div>
                 )}
               </div>
