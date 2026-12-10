@@ -47,3 +47,11 @@ This directory contains the training and comparative benchmarking notebooks for 
 - **Layers:** True Color RGB, False Color Infrared (CIR), NDVI (Vegetation), NDWI (Water/Moisture), and NDBI (Built-Up Urban Index).
 - **Diagnostics:** Spatial edge acuity gains (Laplacian variance and Sobel gradient intensity), index difference maps, and full-resolution GeoTIFF export (`sen2sr_full_finetuned_10band.tif`).
 
+### 3. `06b_Full_Adversarial_Finetune.ipynb` & `06c_Full_MambaSR_Perceptual_Sharp_LSGAN.ipynb`
+- **Purpose:** Progressive adversarial fine-tuning of `MambaSR` (`06b`: PatchGAN BCE; `06c`: batched backbone feature caching + LSGAN + VGG + `SAM_MAX=2.00°`, `04d`-equivalent).
+
+### 4. `06d_Full_MambaSR_RaGAN_Frequency_WorldStrat.ipynb` (`04f`-Equivalent + `80+` WorldStrat Scenes)
+- **Purpose:** Full `MambaSR` counterpart to [`04f_Lite_ResidualSR_RaGAN_Frequency.ipynb`](../04_finetuning_experiments/04f_Lite_ResidualSR_RaGAN_Frequency.ipynb) trained jointly on `SEN2NAIP` (`160` train crops) and **`> 80` (`92` target, `SMOD=30` priority)** selective `WorldStrat` scenes (`320+` high-edge multi-sensor crops).
+- **Loss & Regularization:** **Relativistic Average LSGAN (`RaGAN`, `adv=0.08`)** + **Pre-ReLU VGG-19 (`{2,7,16,25}`, `vgg=0.12`)** + **2D FFT Radial HF (`r >= 0.25`, `fft=0.15`)** + **Gaussian PSF LR-Consistency (`sigma=1.6`, `cons=0.05`)** + `ShiftTolerantL1 (0.45)` + `SobelEdge (0.35)` + `MultiIndexSpectral (0.15)` with `WeightedRandomSampler`, `EMA(0.999)`, and `SAM_MAX = 1.90°`.
+- **Outputs:** Saves checkpoints, `exp_config.json`, multi-sensor CSVs (`SEN2NAIP_Val`, `WorldStrat_Val`), and residual comparison grids under `Results/exp_06d_mamba_ragan_fft_ws80/`.
+
