@@ -666,34 +666,28 @@ export default function App() {
                   </button>
                 </div>
 
+                <div className="pill-group" title="Select Capture Box Size">
+                  <span style={{ fontSize: 11, color: '#f59e0b', fontWeight: 700, padding: '0 6px', alignSelf: 'center' }}>Box:</span>
+                  {BOX_SIZE_OPTIONS.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`pill ${boxSizeId === b.id ? 'active' : ''}`}
+                      onClick={() => setBoxSizeId(b.id)}
+                      title={b.label}
+                    >
+                      {b.shortLabel}
+                    </button>
+                  ))}
+                </div>
+
                 <button type="button" className="btn-primary" style={{ width: 'auto' }} disabled={loading} onClick={() => handleEnhanceLiveView()}>
                   {loading ? `Enhancing ${activeBox.shortLabel} Box...` : `Fetch & Enhance ${activeBox.shortLabel} Box`}
                 </button>
               </form>
 
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, color: '#93a4c3' }}>
-                <span>Box:</span>
-                <select
-                  value={boxSizeId}
-                  onChange={(e) => setBoxSizeId(e.target.value)}
-                  title="Target Capture Box Size"
-                  style={{
-                    padding: '5px 8px',
-                    borderRadius: 6,
-                    border: '1px solid #f59e0b',
-                    background: '#0e1525',
-                    color: '#fcd34d',
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
-                >
-                  {BOX_SIZE_OPTIONS.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.label}
-                    </option>
-                  ))}
-                </select>
-                <span>Pass Date:</span>
+                <span>Available Sentinel-2 Date ({activeBox.shortLabel} Box):</span>
                 <select
                   value={selectedSceneId}
                   onChange={(e) => {
