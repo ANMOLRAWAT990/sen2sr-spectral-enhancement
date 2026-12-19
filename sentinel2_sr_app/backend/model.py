@@ -214,7 +214,14 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
     return _arr_to_b64_png((np.stack([r, g, b], axis=-1) * 255.0).astype(np.uint8))
 
 
-from mamba_engine import MAMBA_WEIGHT_FILE, mamba_available, run_mamba_tiled
+try:
+    from mamba_engine import MAMBA_WEIGHT_FILE, mamba_available, run_mamba_tiled
+except ImportError:
+    MAMBA_WEIGHT_FILE = "mambaSR_06c_phase1.pth"
+    def mamba_available(_weights_dir: str) -> bool:
+        return False
+    def run_mamba_tiled(*args, **kwargs):
+        raise RuntimeError("06c MambaSR requires mamba_engine.py and local PyTorch.")
 
 MODEL_LABELS = {
     "pretrained": "Pretrained SEN2SR Lite",
