@@ -9,6 +9,8 @@ const MODEL_OPTIONS = [
   { id: '04c', label: '04c (Spectral)' },
   { id: '04d', label: '04d (Balanced)' },
   { id: '04f', label: '04f (Sharpest)' },
+  { id: 'india_urban', label: 'India Urban' },
+  { id: '06c', label: '06c (MambaSR)' },
   { id: 'alpha', label: 'α Crossfade' },
   { id: 'highres', label: 'High-Res Ref' },
 ]
@@ -63,7 +65,10 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [backendOnline, setBackendOnline] = useState(false)
+  const [backendMambaReady, setBackendMambaReady] = useState(false)
+  const [mambaLoading, setMambaLoading] = useState(false)
   const [backendStatus, setBackendStatus] = useState('checking...')
+  const lastStacReqRef = useRef(null)
 
   // 3D Globe / STAC state
   const mapContainerRef = useRef(null)
@@ -103,10 +108,12 @@ export default function App() {
       .then((r) => r.json())
       .then((d) => {
         setBackendOnline(true)
+        setBackendMambaReady(Boolean(d.mamba_ready || (d.loaded_models || []).includes('06c')))
         setBackendStatus(`Online (${d.device}, ${(d.loaded_models || []).join('/')})`)
       })
       .catch(() => {
         setBackendOnline(false)
+        setBackendMambaReady(false)
         setBackendStatus('Offline — start backend on port 8000 for live STAC/Upload')
       })
 
@@ -160,7 +167,8 @@ export default function App() {
     try {
       const fd = new FormData()
       fd.append('file', file)
-      const r = await fetch(`${API_BASE}/api/enhance-zip`, { method: 'POST', body: fd })
+      const qMamba = modelKey === '06c' ? '?include_mamba=true' : ''
+      const r = await fetch(`${API_BASE}/api/enhance-zip${qMamba}`, { method: 'POST', body: fd })
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Upload failed')
       setData(json)
@@ -466,18 +474,26 @@ export default function App() {
     setActivePreset('')
     const bbox = centerBox(mapRef.current.getCenter(), boxHalfKmRef.current)
     const targetScene = typeof overrideSceneId === 'string' ? overrideSceneId : selectedSceneId
+    const wantMamba = modelKey === '06c' && backendMambaReady
+    const reqPayload = {
+      bbox,
+      max_cloud: maxCloud,
+      scene_id: targetScene || null,
+      include_mamba: wantMamba,
+    }
     try {
       const r = await fetch(`${API_BASE}/api/stac/enhance`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bbox,
-          max_cloud: maxCloud,
-          scene_id: targetScene || null,
-        }),
+        body: JSON.stringify(reqPayload),
       })
       const json = await r.json()
       if (!r.ok) throw new Error(json.detail || 'Live STAC fetch failed')
+      lastStacReqRef.current = {
+        bbox,
+        max_cloud: maxCloud,
+        scene_id: json.source?.scene_id || targetScene || null,
+      }
       setData(json)
       const b = json.source?.bounds || null
       setStacBounds(b)
@@ -489,12 +505,32 @@ export default function App() {
     }
   }
 
+  async function handleRunMambaOnCurrentStac() {
+    if (!lastStacReqRef.current || !backendMambaReady) return
+    setMambaLoading(true)
+    setError('')
+    try {
+      const r = await fetch(`${API_BASE}/api/stac/enhance-mamba`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(lastStacReqRef.current),
+      })
+      const json = await r.json()
+      if (!r.ok) throw new Error(json.detail || '06c MambaSR inference failed')
+      setData((prev) => (prev ? { ...prev, models: { ...prev.models, [json.key]: json.model } } : prev))
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setMambaLoading(false)
+    }
+  }
+
   function getImageFor(mKey) {
     if (mKey === 'highres') return highResUrl || normalImgFallback()
     if (!data) return ''
     if (viewMode === 'ndvi') return data.native_ndvi
     const m = data.models?.[mKey === 'alpha' ? '04f' : mKey]
-    if (!m) return ''
+    if (!m) return normalImgFallback()
     if (viewMode === 'diff') return m.images?.diff || m.images?.rgb
     return m.images?.[viewMode] || m.images?.rgb
   }
@@ -521,7 +557,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <h1>Sentinel-2 4× Earth Explorer (10 m → 2.5 m)</h1>
-          <span>ResidualSR (04c / 04d / 04f) · Backend: {backendStatus}</span>
+          <span>ResidualSR (04c / 04d / 04f) &amp; MambaSR (06c) · Backend: {backendStatus}</span>
         </div>
 
         <div className="controls">
@@ -608,6 +644,24 @@ export default function App() {
                 <div className="metric-row"><span>Model Latency</span><strong>{activeLatency} ms</strong></div>
                 <div className="metric-row"><span>Grid (10m → 2.5m)</span><strong>{data.shape_lr?.join('×')} → {data.shape_sr?.join('×')}</strong></div>
               </>
+            )}
+            {modelKey === '06c' && data && !data.models?.['06c'] && (
+              <div style={{ marginTop: 8, fontSize: 11, color: '#fbbf24' }}>
+                {backendMambaReady && data.source?.type === 'stac' && lastStacReqRef.current ? (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={mambaLoading}
+                    onClick={handleRunMambaOnCurrentStac}
+                  >
+                    {mambaLoading ? 'Running 06c MambaSR (~30-90s CPU)...' : 'Run 06c MambaSR on Current Scene'}
+                  </button>
+                ) : (
+                  <span>
+                    06c MambaSR is precomputed on all 4 Indian presets. For live scenes, select <strong>06c (MambaSR)</strong> with the local PyTorch backend running.
+                  </span>
+                )}
+              </div>
             )}
             {data && (
               <button type="button" className="btn-primary" style={{ marginTop: 10 }} onClick={handleDownloadPng}>
@@ -850,7 +904,7 @@ export default function App() {
           )}
 
           <div className="footer-note">
-            Contains modified Copernicus Sentinel data · ResidualSR (04c / 04d / 04f) · Sentinel-2 4× Live Earth Explorer
+            Contains modified Copernicus Sentinel data · ResidualSR (04c / 04d / 04f) &amp; MambaSR (06c Phase 1) · Sentinel-2 4× Live Earth Explorer
           </div>
         </main>
       </div>

@@ -214,9 +214,21 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
     return _arr_to_b64_png((np.stack([r, g, b], axis=-1) * 255.0).astype(np.uint8))
 
 
+from mamba_engine import MAMBA_WEIGHT_FILE, mamba_available, run_mamba_tiled
+
+MODEL_LABELS = {
+    "pretrained": "Pretrained SEN2SR Lite",
+    "04c": "04c Spectral Faithful",
+    "04d": "04d Balanced LSGAN",
+    "04f": "04f Sharpest RaGAN+FFT",
+    "india_urban": "India Urban (WorldStrat)",
+    "06c": "06c MambaSR (Phase 1)",
+}
+
+
 class SREngine:
     def __init__(self, weights_dir: str):
-        self.device = "cpu (onnx)"
+        self.weights_dir = weights_dir
         self.model_paths: Dict[str, str] = {}
         self.models: Dict[str, str] = {}
         for key, fn in [
@@ -224,11 +236,18 @@ class SREngine:
             ("04c", "resSR_04c.onnx"),
             ("04d", "resSR_04d.onnx"),
             ("04f", "resSR_04f.onnx"),
+            ("india_urban", "resSR_india_urban.onnx"),
         ]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
                 self.model_paths[key] = p
                 self.models[key] = fn
+        self.mamba_path: Optional[str] = None
+        self._mamba_model = None
+        if mamba_available(weights_dir):
+            self.mamba_path = os.path.join(weights_dir, MAMBA_WEIGHT_FILE)
+            self.models["06c"] = MAMBA_WEIGHT_FILE
+        self.device = "cpu (onnx + mamba)" if self.mamba_path else "cpu (onnx)"
 
     def _open_session(self, path: str) -> ort.InferenceSession:
         opts = ort.SessionOptions()
@@ -238,7 +257,52 @@ class SREngine:
         opts.enable_cpu_mem_arena = False
         return ort.InferenceSession(path, sess_options=opts, providers=["CPUExecutionProvider"])
 
-    def process_cube(self, lr_np: np.ndarray) -> Dict:
+    def _anchor_and_package(
+        self,
+        key: str,
+        sr_np: np.ndarray,
+        lr_np: np.ndarray,
+        bic_np: np.ndarray,
+        bic_grad: float,
+        lo_rgb: np.ndarray,
+        hi_rgb: np.ndarray,
+        lo_nir: np.ndarray,
+        hi_nir: np.ndarray,
+        already_srgb: bool,
+        elapsed_ms: float,
+    ) -> Dict:
+        _, H_lr, W_lr = lr_np.shape
+        # Anchor low-frequency radiometry to native 10m bicubic so GAN models (04d/04f/06c) never wash out/lighten
+        sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
+        sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
+        return {
+            "label": MODEL_LABELS[key],
+            "images": render_views_b64(sr_np, lo_rgb, hi_rgb, lo_nir, hi_nir, bic_np, already_srgb=already_srgb),
+            "metrics": compute_input_consistency(sr_np, lr_np, bic_grad),
+            "latency_ms": round(elapsed_ms, 1),
+        }
+
+    def run_mamba_only(self, lr_np: np.ndarray) -> Dict:
+        if not self.mamba_path:
+            raise RuntimeError("06c MambaSR requires local PyTorch and weights/mambaSR_06c_phase1.pth.")
+        bic_np = _bicubic_4x(lr_np)
+        bic_grad = _grad_l1(bic_np)
+        already_srgb = float(np.median(bic_np[:3])) > 0.25
+        lo_rgb = np.zeros(3, dtype=np.float32)
+        hi_rgb = np.ones(3, dtype=np.float32)
+        lo_nir = np.zeros(3, dtype=np.float32)
+        hi_nir = np.ones(3, dtype=np.float32)
+        tm0 = time.perf_counter()
+        sr_np, self._mamba_model = run_mamba_tiled(self.mamba_path, lr_np, cached_model=self._mamba_model)
+        ms = (time.perf_counter() - tm0) * 1000.0
+        entry = self._anchor_and_package(
+            "06c", sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
+        )
+        del sr_np
+        gc.collect()
+        return entry
+
+    def process_cube(self, lr_np: np.ndarray, include_mamba: bool = False) -> Dict:
         t0 = time.perf_counter()
         bic_np = _bicubic_4x(lr_np)
         bic_grad = _grad_l1(bic_np)
@@ -265,28 +329,26 @@ class SREngine:
             },
         }
 
-        _, H_lr, W_lr = lr_np.shape
         for key, path in self.model_paths.items():
             tm0 = time.perf_counter()
             sess = self._open_session(path)
             sr_np = run_tiled_sr(sess, lr_np)
             del sess
             gc.collect()
-            # Anchor low-frequency radiometry to native 10m bicubic so GAN models (04d/04f) never wash out/lighten
-            sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
-            sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
-            ms = round((time.perf_counter() - tm0) * 1000.0, 1)
-            results["models"][key] = {
-                "label": {
-                    "pretrained": "Pretrained SEN2SR Lite",
-                    "04c": "04c Spectral Faithful",
-                    "04d": "04d Balanced LSGAN",
-                    "04f": "04f Sharpest RaGAN+FFT",
-                }[key],
-                "images": render_views_b64(sr_np, lo_rgb, hi_rgb, lo_nir, hi_nir, bic_np, already_srgb=already_srgb),
-                "metrics": compute_input_consistency(sr_np, lr_np, bic_grad),
-                "latency_ms": ms,
-            }
+            ms = (time.perf_counter() - tm0) * 1000.0
+            results["models"][key] = self._anchor_and_package(
+                key, sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
+            )
+            del sr_np
+            gc.collect()
+
+        if include_mamba and self.mamba_path:
+            tm0 = time.perf_counter()
+            sr_np, self._mamba_model = run_mamba_tiled(self.mamba_path, lr_np, cached_model=self._mamba_model)
+            ms = (time.perf_counter() - tm0) * 1000.0
+            results["models"]["06c"] = self._anchor_and_package(
+                "06c", sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
+            )
             del sr_np
             gc.collect()
 
