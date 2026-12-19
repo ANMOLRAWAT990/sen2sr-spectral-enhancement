@@ -10,7 +10,6 @@ const MODEL_OPTIONS = [
   { id: '04d', label: '04d (Balanced)' },
   { id: '04f', label: '04f (Sharpest)' },
   { id: 'india_urban', label: 'India Urban' },
-  { id: '06c', label: '06c (MambaSR)' },
   { id: 'alpha', label: 'α Crossfade' },
   { id: 'highres', label: 'High-Res Ref' },
 ]

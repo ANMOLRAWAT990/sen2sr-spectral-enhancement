@@ -109,10 +109,12 @@ def _grad_l1(arr: np.ndarray) -> float:
 
 def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64, stride: int = 48) -> np.ndarray:
     """Reflect-padded Hann-window 4x ONNX SR inference for arbitrary HxW tiles."""
+    in_name = sess.get_inputs()[0].name
+    out_name = sess.get_outputs()[0].name
     _, H, W = lr_np.shape
     if H <= 96 and W <= 96:
         inp = lr_np[None].astype(np.float32, copy=False)
-        out = sess.run(["output"], {"input": inp})[0]
+        out = sess.run([out_name], {in_name: inp})[0]
         return np.clip(out.squeeze(0), 0.0, 1.0)
 
     pad_h = max(0, patch - H)
@@ -136,7 +138,7 @@ def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64,
     for y in ys:
         for x in xs:
             tile = inp[None, :, y : y + patch, x : x + patch]
-            sr_t = np.clip(sess.run(["output"], {"input": tile})[0].squeeze(0), 0.0, 1.0)
+            sr_t = np.clip(sess.run([out_name], {in_name: tile})[0].squeeze(0), 0.0, 1.0)
             out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += sr_t * win
             w_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
 
