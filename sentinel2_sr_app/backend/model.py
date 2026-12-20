@@ -231,6 +231,7 @@ MODEL_LABELS = {
     "04d": "04d Balanced LSGAN",
     "04f": "04f Sharpest RaGAN+FFT",
     "india_urban": "India Urban (WorldStrat)",
+    "unet_ldl": "UNetGAN + LDL (Urban)",
     "06c": "06c MambaSR (Phase 1)",
 }
 
@@ -246,6 +247,7 @@ class SREngine:
             ("04d", "resSR_04d.onnx"),
             ("04f", "resSR_04f.onnx"),
             ("india_urban", "resSR_india_urban.onnx"),
+            ("unet_ldl", "resSR_unet_ldl.onnx"),
         ]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
