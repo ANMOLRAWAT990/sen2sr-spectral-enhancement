@@ -11,6 +11,7 @@ const MODEL_OPTIONS = [
   { id: '04f', label: '04f (Sharpest)' },
   { id: 'india_urban', label: 'India Urban' },
   { id: 'unet_ldl', label: 'UNet+LDL' },
+  { id: 'multitemp', label: 'Multi-Temp (K=6)' },
   { id: 'alpha', label: 'α Crossfade' },
   { id: 'highres', label: 'High-Res Ref' },
 ]
@@ -18,6 +19,8 @@ const MODEL_OPTIONS = [
 const VIEW_OPTIONS = [
   { id: 'rgb', label: 'True Color (RGB)' },
   { id: 'nir', label: 'False Color (NIR)' },
+  { id: 'ndvi_sr', label: 'Model NDVI' },
+  { id: 'ndwi', label: 'Model NDWI' },
   { id: 'ndvi', label: 'Native 10m NDVI' },
   { id: 'diff', label: 'Diff |SR − Native|' },
 ]
@@ -532,6 +535,7 @@ export default function App() {
     const m = data.models?.[mKey === 'alpha' ? '04f' : mKey]
     if (!m) return normalImgFallback()
     if (viewMode === 'diff') return m.images?.diff || m.images?.rgb
+    if (viewMode === 'ndvi_sr') return m.images?.ndvi_sr || data.native_ndvi
     return m.images?.[viewMode] || m.images?.rgb
   }
 
@@ -548,7 +552,7 @@ export default function App() {
     a.click()
   }
 
-  const normalImg = data ? (viewMode === 'ndvi' ? data.native_ndvi : data.models?.normal?.images?.[viewMode === 'diff' ? 'rgb' : viewMode]) : ''
+  const normalImg = data ? (viewMode === 'ndvi' ? data.native_ndvi : (data.models?.normal?.images?.[viewMode === 'diff' ? 'rgb' : viewMode] || (viewMode === 'ndvi_sr' ? data.native_ndvi : data.models?.normal?.images?.rgb))) : ''
   const activeMetrics = data?.models?.[modelKey === 'alpha' ? '04f' : modelKey]?.metrics
   const activeLatency = data?.models?.[modelKey === 'alpha' ? '04f' : modelKey]?.latency_ms
 

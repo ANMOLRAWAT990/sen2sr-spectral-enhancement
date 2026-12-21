@@ -108,14 +108,21 @@ def _grad_l1(arr: np.ndarray) -> float:
 
 
 def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64, stride: int = 48) -> np.ndarray:
-    """Reflect-padded Hann-window 4x ONNX SR inference for arbitrary HxW tiles."""
-    in_name = sess.get_inputs()[0].name
+    """Reflect-padded Hann-window 4x ONNX SR inference for arbitrary HxW tiles (4D single or 5D multi-temp)."""
+    in_meta = sess.get_inputs()[0]
+    in_name = in_meta.name
+    is_5d = len(in_meta.shape) == 5
+    t_frames = in_meta.shape[1] if (is_5d and isinstance(in_meta.shape[1], int)) else 6
     out_name = sess.get_outputs()[0].name
+
+    def _run_tile(tile_4d: np.ndarray) -> np.ndarray:
+        feed = np.repeat(tile_4d[:, None], t_frames, axis=1) if is_5d else tile_4d
+        return np.clip(sess.run([out_name], {in_name: feed})[0].squeeze(0), 0.0, 1.0)
+
     _, H, W = lr_np.shape
     if H <= 96 and W <= 96:
         inp = lr_np[None].astype(np.float32, copy=False)
-        out = sess.run([out_name], {in_name: inp})[0]
-        return np.clip(out.squeeze(0), 0.0, 1.0)
+        return _run_tile(inp)
 
     pad_h = max(0, patch - H)
     pad_w = max(0, patch - W)
@@ -138,7 +145,7 @@ def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64,
     for y in ys:
         for x in xs:
             tile = inp[None, :, y : y + patch, x : x + patch]
-            sr_t = np.clip(sess.run([out_name], {in_name: tile})[0].squeeze(0), 0.0, 1.0)
+            sr_t = _run_tile(tile)
             out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += sr_t * win
             w_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
 
@@ -187,9 +194,27 @@ def render_views_b64(
         rgb = np.power(rgb_lin, 1.0 / 2.2)
         nir_lin = np.clip(arr_4b[[3, 0, 1]].transpose(1, 2, 0) / 0.35, 0.0, 1.0)
         nir_fc = np.power(nir_lin, 1.0 / 2.2)
+    ndvi = (arr_4b[3] - arr_4b[0]) / (arr_4b[3] + arr_4b[0] + 1e-6)
+    tv = np.clip((ndvi + 0.2) / 1.0, 0.0, 1.0)
+    ndvi_rgb = np.stack([
+        np.clip(1.4 * (1.0 - tv), 0.0, 1.0),
+        np.clip(1.2 * tv + 0.15, 0.0, 1.0),
+        np.clip(0.35 * (1.0 - np.abs(2.0 * tv - 1.0)), 0.0, 1.0),
+    ], axis=-1)
+
+    ndwi = (arr_4b[1] - arr_4b[3]) / (arr_4b[1] + arr_4b[3] + 1e-6)
+    tw = np.clip((ndwi + 0.5) / 1.0, 0.0, 1.0)  # [-0.5, 0.5] -> [0, 1] (water > 0 -> blue/cyan)
+    ndwi_rgb = np.stack([
+        np.clip(0.75 * (1.0 - tw), 0.0, 1.0),
+        np.clip(0.35 + 0.55 * tw, 0.0, 1.0),
+        np.clip(0.15 + 0.85 * tw, 0.0, 1.0),
+    ], axis=-1)
+
     out = {
         "rgb": _arr_to_b64_png((rgb * 255.0).astype(np.uint8)),
         "nir": _arr_to_b64_png((nir_fc * 255.0).astype(np.uint8)),
+        "ndvi_sr": _arr_to_b64_png((ndvi_rgb * 255.0).astype(np.uint8)),
+        "ndwi": _arr_to_b64_png((ndwi_rgb * 255.0).astype(np.uint8)),
     }
     if bic_4b is not None:
         diff = np.clip(np.mean(np.abs(arr_4b - bic_4b), axis=0) / 0.05, 0.0, 1.0)
@@ -232,6 +257,7 @@ MODEL_LABELS = {
     "04f": "04f Sharpest RaGAN+FFT",
     "india_urban": "India Urban (WorldStrat)",
     "unet_ldl": "UNetGAN + LDL (Urban)",
+    "multitemp": "Multi-Temporal (K=6)",
     "06c": "06c MambaSR (Phase 1)",
 }
 
@@ -248,6 +274,7 @@ class SREngine:
             ("04f", "resSR_04f.onnx"),
             ("india_urban", "resSR_india_urban.onnx"),
             ("unet_ldl", "resSR_unet_ldl.onnx"),
+            ("multitemp", "resSR_multitemp.onnx"),
         ]:
             p = os.path.join(weights_dir, fn)
             if os.path.exists(p):
