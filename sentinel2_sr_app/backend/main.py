@@ -47,6 +47,7 @@ class StacRequest(BaseModel):
     start_date: Optional[str] = None
     end_date: Optional[str] = None
     scene_id: Optional[str] = None
+    include_mamba: bool = False
 
 
 @app.get("/api/health")
@@ -55,6 +56,7 @@ def health():
         "status": "ok",
         "device": str(engine.device),
         "loaded_models": list(engine.models.keys()),
+        "mamba_ready": bool(engine.mamba_path),
     }
 
 
@@ -69,7 +71,7 @@ def list_presets():
 
 
 @app.post("/api/presets/{preset_id}")
-def run_preset(preset_id: str):
+def run_preset(preset_id: str, include_mamba: bool = False):
     meta = next((p for p in PRESET_META if p["id"] == preset_id), None)
     if meta is None:
         raise HTTPException(status_code=404, detail="Unknown preset ID")
@@ -79,19 +81,20 @@ def run_preset(preset_id: str):
     with open(fp, "rb") as f:
         raw_bytes = f.read()
     cube = parse_copernicus_zip(raw_bytes)
-    res = engine.process_cube(cube)
+    bounds = extract_zip_bounds(raw_bytes)
+    res = engine.process_cube(cube, include_mamba=include_mamba, bounds=bounds)
     res["source"] = {
         "type": "preset",
         "id": preset_id,
         "name": meta["name"],
         "center": meta["center"],
-        "bounds": extract_zip_bounds(raw_bytes),
+        "bounds": bounds,
     }
     return res
 
 
 @app.post("/api/enhance-zip")
-async def enhance_zip(file: UploadFile = File(...)):
+async def enhance_zip(file: UploadFile = File(...), include_mamba: bool = False):
     if not file.filename.lower().endswith(".zip"):
         raise HTTPException(status_code=400, detail="Please upload a Copernicus Sentinel-2 .zip archive.")
     data = await file.read()
@@ -101,8 +104,9 @@ async def enhance_zip(file: UploadFile = File(...)):
         cube = parse_copernicus_zip(data)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
-    res = engine.process_cube(cube)
-    res["source"] = {"type": "upload", "name": file.filename, "bounds": extract_zip_bounds(data)}
+    bounds = extract_zip_bounds(data)
+    res = engine.process_cube(cube, include_mamba=include_mamba, bounds=bounds)
+    res["source"] = {"type": "upload", "name": file.filename, "bounds": bounds}
     return res
 
 
@@ -136,7 +140,7 @@ def enhance_stac(req: StacRequest):
             end_date=req.end_date,
             scene_id=req.scene_id,
         )
-        res = engine.process_cube(stac_data["cube"])
+        res = engine.process_cube(stac_data["cube"], include_mamba=req.include_mamba, bounds=stac_data["bounds"])
         res["source"] = {
             "type": "stac",
             "scene_id": stac_data["scene_id"],
@@ -149,3 +153,25 @@ def enhance_stac(req: StacRequest):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"STAC fetch error: {e}")
+
+
+@app.post("/api/stac/enhance-mamba")
+def enhance_stac_mamba(req: StacRequest):
+    if len(req.bbox) != 4:
+        raise HTTPException(status_code=400, detail="bbox must be [west, south, east, north]")
+    if not engine.mamba_path:
+        raise HTTPException(status_code=503, detail="06c MambaSR requires local PyTorch backend + mambaSR_06c_phase1.pth.")
+    try:
+        stac_data = fetch_stac_s2_window(
+            req.bbox,
+            max_cloud=req.max_cloud,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            scene_id=req.scene_id,
+        )
+        entry = engine.run_mamba_only(stac_data["cube"])
+        return {"key": "06c", "model": entry}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MambaSR STAC error: {e}")

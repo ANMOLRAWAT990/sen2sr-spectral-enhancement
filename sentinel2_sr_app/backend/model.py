@@ -11,7 +11,7 @@ import os
 import re
 import time
 import zipfile
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import onnxruntime as ort
@@ -242,6 +242,14 @@ def render_native_ndvi_b64(lr_4b: np.ndarray, target_hw: Tuple[int, int]) -> str
 
 
 try:
+    from ref_fetcher import align_t0_to_t1_fft, fetch_esri_t0_rgb
+except ImportError:
+    def fetch_esri_t0_rgb(*args, **kwargs):
+        return None
+    def align_t0_to_t1_fft(ref_rgb, *_args, **_kwargs):
+        return ref_rgb
+
+try:
     from mamba_engine import MAMBA_WEIGHT_FILE, mamba_available, run_mamba_tiled
 except ImportError:
     MAMBA_WEIGHT_FILE = "mambaSR_06c_phase1.pth"
@@ -258,8 +266,62 @@ MODEL_LABELS = {
     "india_urban": "India Urban (WorldStrat)",
     "unet_ldl": "UNetGAN + LDL (Urban)",
     "multitemp": "Multi-Temporal (K=6)",
+    "changeguided": "ChangeGuided RefSR (T0+T1)",
     "06c": "06c MambaSR (Phase 1)",
 }
+
+
+def _render_change_b64(m_chg: np.ndarray) -> str:
+    v = np.clip(m_chg.squeeze(), 0.0, 1.0)
+    r = np.clip(v * 2.4, 0.0, 1.0)
+    g = np.clip((v - 0.35) * 2.0, 0.0, 1.0)
+    b = np.clip(0.2 + np.sin(v * math.pi) * 0.6, 0.0, 1.0)
+    return _arr_to_b64_png((np.stack([r, g, b], axis=-1) * 255.0).astype(np.uint8))
+
+
+def run_tiled_changeguided(
+    sess: ort.InferenceSession,
+    lr_np: np.ndarray,
+    hr_ref_rgb: np.ndarray,
+    patch: int = 64,
+    stride: int = 48,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Reflect-padded Hann-window 4x ChangeGuidedRefSR inference with 6-frame lr6 + 3-band hr_ref."""
+    _, H, W = lr_np.shape
+    pad_h = max(0, patch - H)
+    pad_w = max(0, patch - W)
+    inp = lr_np.astype(np.float32, copy=False)
+    ref = hr_ref_rgb.astype(np.float32, copy=False)
+    if pad_h or pad_w:
+        inp = np.pad(inp, ((0, 0), (0, pad_h), (0, pad_w)), mode="reflect")
+        ref = np.pad(ref, ((0, 0), (0, pad_h * 4), (0, pad_w * 4)), mode="reflect")
+    _, Hp, Wp = inp.shape
+
+    out_acc = np.zeros((4, Hp * 4, Wp * 4), dtype=np.float32)
+    chg_acc = np.zeros((1, Hp * 4, Wp * 4), dtype=np.float32)
+    w_acc = np.zeros((1, Hp * 4, Wp * 4), dtype=np.float32)
+    win = _hann_2d(patch * 4, patch * 4)[None]
+
+    ys = list(range(0, Hp - patch + 1, stride))
+    xs = list(range(0, Wp - patch + 1, stride))
+    if ys[-1] != Hp - patch:
+        ys.append(Hp - patch)
+    if xs[-1] != Wp - patch:
+        xs.append(Wp - patch)
+
+    for y in ys:
+        for x in xs:
+            tile_lr6 = np.repeat(inp[None, None, :, y : y + patch, x : x + patch], 6, axis=1)
+            tile_ref = ref[None, :, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
+            sr_t, chg_t = sess.run(["sr_final", "m_change"], {"lr6": tile_lr6, "hr_ref": tile_ref})
+            out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += np.clip(sr_t.squeeze(0), 0.0, 1.0) * win
+            chg_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += np.clip(chg_t.squeeze(0), 0.0, 1.0) * win
+            w_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
+
+    w_safe = np.maximum(w_acc, 1e-6)
+    sr_out = np.clip(out_acc / w_safe, 0.0, 1.0)[:, : H * 4, : W * 4]
+    chg_out = np.clip(chg_acc / w_safe, 0.0, 1.0)[:, : H * 4, : W * 4]
+    return sr_out, chg_out
 
 
 class SREngine:
@@ -280,6 +342,10 @@ class SREngine:
             if os.path.exists(p):
                 self.model_paths[key] = p
                 self.models[key] = fn
+        cg_p = os.path.join(weights_dir, "resSR_changeguided.onnx")
+        self.changeguided_path: Optional[str] = cg_p if os.path.exists(cg_p) else None
+        if self.changeguided_path:
+            self.models["changeguided"] = "resSR_changeguided.onnx"
         self.mamba_path: Optional[str] = None
         self._mamba_model = None
         if mamba_available(weights_dir):
@@ -340,7 +406,7 @@ class SREngine:
         gc.collect()
         return entry
 
-    def process_cube(self, lr_np: np.ndarray, include_mamba: bool = False) -> Dict:
+    def process_cube(self, lr_np: np.ndarray, include_mamba: bool = False, bounds: Optional[List[List[float]]] = None) -> Dict:
         t0 = time.perf_counter()
         bic_np = _bicubic_4x(lr_np)
         bic_grad = _grad_l1(bic_np)
@@ -378,6 +444,27 @@ class SREngine:
                 key, sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
             )
             del sr_np
+            gc.collect()
+
+        if self.changeguided_path:
+            tm0 = time.perf_counter()
+            H_hr, W_hr = bic_np.shape[1], bic_np.shape[2]
+            ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
+            if ref_rgb is not None:
+                ref_rgb = align_t0_to_t1_fft(ref_rgb, bic_np[:3])
+            else:
+                ref_rgb = bic_np[:3]
+            sess = self._open_session(self.changeguided_path)
+            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb)
+            del sess
+            gc.collect()
+            ms = (time.perf_counter() - tm0) * 1000.0
+            entry = self._anchor_and_package(
+                "changeguided", sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
+            )
+            entry["images"]["change"] = _render_change_b64(chg_np)
+            results["models"]["changeguided"] = entry
+            del sr_np, chg_np
             gc.collect()
 
         if include_mamba and self.mamba_path:
