@@ -226,6 +226,14 @@ def _shared_display_bounds(bic_np: np.ndarray) -> Tuple[np.ndarray, np.ndarray, 
     )
 
 
+def _smooth3_delta(arr: np.ndarray) -> np.ndarray:
+    """Zero-lag [0.25, 0.5, 0.25] binomial 2D filter to suppress 1-pixel checkerboard ripple."""
+    px = np.pad(arr, ((0, 0), (0, 0), (1, 1)), mode="edge")
+    hx = 0.25 * px[:, :, :-2] + 0.5 * px[:, :, 1:-1] + 0.25 * px[:, :, 2:]
+    py = np.pad(hx, ((0, 0), (1, 1), (0, 0)), mode="edge")
+    return 0.25 * py[:, :-2, :] + 0.5 * py[:, 1:-1, :] + 0.25 * py[:, 2:, :]
+
+
 def _tone_map_l2a(hwc: np.ndarray, lo: np.ndarray, hi: np.ndarray, min_span: float) -> np.ndarray:
     lin = np.clip((hwc - lo) / np.maximum(hi - lo, min_span), 0.0, 1.0)
     g = np.power(lin, 1.0 / 2.2)
@@ -538,9 +546,13 @@ class SREngine:
             # Global/smooth LK flow already aligns ref_rgb seamlessly; pass bic_rgb=None to prevent per-tile seam jumps
             sr_cg, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=None, lr6_np=lr6_np)
             del sess
-            # Prioritize active 6-frame STAC base (sr_mt_cache) and engrave ChangeGuided T0 structural walls where unchanged
+            # Prioritize active 6-frame STAC base (sr_mt_cache) and engrave ChangeGuided walls cleanly without canopy grain
             if sr_mt_cache is not None and has_real_ref:
-                sr_np = np.clip(sr_mt_cache + 1.25 * (1.0 - chg_np) * (sr_cg - sr_mt_cache), 0.0, 1.0)
+                delta = (1.0 - chg_np) * (sr_cg - sr_mt_cache)
+                delta_clean = 0.75 * delta + 0.25 * _smooth3_delta(delta)
+                ndvi_mt = (sr_mt_cache[3] - sr_mt_cache[0]) / (sr_mt_cache[3] + sr_mt_cache[0] + 1e-6)
+                urban_w = np.clip((0.50 - ndvi_mt) / 0.16, 0.18, 1.0)[None]
+                sr_np = np.clip(sr_mt_cache + 1.20 * delta_clean * urban_w, 0.0, 1.0)
             else:
                 sr_np = sr_cg
             del sr_cg, sr_mt_cache

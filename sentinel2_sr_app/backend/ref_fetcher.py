@@ -210,7 +210,7 @@ def fetch_esri_t0_rgb(
         bottom = (max(y0_f, y1_f) - y_min) * tile_sz
         sx0 = (right - left) / max(1, w_hr)
         sy0 = (bottom - top) / max(1, h_hr)
-        preblur = 0.65 if sx0 > 1.6 else 0.0
+        preblur = 0.95 if sx0 > 1.6 else 0.0
 
         if bic_rgb is None:
             im_out = canvas.transform(
