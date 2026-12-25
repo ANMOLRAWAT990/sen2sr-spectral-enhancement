@@ -489,12 +489,15 @@ class SREngine:
             },
         }
 
+        sr_mt_cache: Optional[np.ndarray] = None
         for key, path in self.model_paths.items():
             tm0 = time.perf_counter()
             sess = self._open_session(path)
             sr_np = run_tiled_sr(sess, lr_np, lr6_np=lr6_np)
             del sess
             gc.collect()
+            if key == "multitemp":
+                sr_mt_cache = sr_np.copy()
             ms = (time.perf_counter() - tm0) * 1000.0
             results["models"][key] = self._anchor_and_package(
                 key, sr_np, lr_np, bic_np, bic_grad, lo_rgb, hi_rgb, lo_nir, hi_nir, already_srgb, ms
@@ -507,8 +510,6 @@ class SREngine:
             H_hr, W_hr = bic_np.shape[1], bic_np.shape[2]
             ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
             if ref_rgb is not None:
-                # Soft gamma linearization (1.4) + p2-p98 match preserves crisp midtone roof/road edges without black-spot overshoot
-                ref_rgb = np.power(np.clip(ref_rgb, 0.0, 1.0), 1.4)
                 for b in range(3):
                     hl, hh = np.percentile(ref_rgb[b], [2, 98])
                     ll, lh = np.percentile(bic_np[b], [2, 98])
@@ -519,8 +520,14 @@ class SREngine:
                 ref_rgb = bic_np[:3]
                 has_real_ref = False
             sess = self._open_session(self.changeguided_path)
-            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None, lr6_np=lr6_np)
+            sr_cg, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None, lr6_np=lr6_np)
             del sess
+            # Prioritize active 6-frame STAC base (sr_mt_cache) and engrave ChangeGuided T0 structural walls where unchanged
+            if sr_mt_cache is not None and has_real_ref:
+                sr_np = np.clip(sr_mt_cache + 1.6 * (1.0 - chg_np) * (sr_cg - sr_mt_cache), 0.0, 1.0)
+            else:
+                sr_np = sr_cg
+            del sr_cg, sr_mt_cache
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0
             entry = self._anchor_and_package(
