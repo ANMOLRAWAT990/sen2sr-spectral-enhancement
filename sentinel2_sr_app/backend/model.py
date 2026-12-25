@@ -387,6 +387,11 @@ class SREngine:
         # Anchor low-frequency radiometry to native 10m bicubic so GAN models (04d/04f/06c) never wash out/lighten
         sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
         sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
+        # Luminance-preserving shadow floor: stops negative high-pass/anchor dips from creating black specks while keeping SAM intact
+        sr_lum = np.maximum(sr_np[:3].mean(axis=0), 1e-6)
+        bic_lum = bic_np[:3].mean(axis=0)
+        scale = np.where(sr_lum < bic_lum * 0.48, (bic_lum * 0.48) / sr_lum, 1.0)
+        sr_np = np.clip(sr_np * scale[None], 0.0, 1.0)
         return {
             "label": MODEL_LABELS[key],
             "images": render_views_b64(sr_np, lo_rgb, hi_rgb, lo_nir, hi_nir, bic_np, already_srgb=already_srgb),
@@ -472,7 +477,6 @@ class SREngine:
                 has_real_ref = False
             sess = self._open_session(self.changeguided_path)
             sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None)
-            sr_np = np.maximum(sr_np, bic_np * 0.50)
             del sess
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0
