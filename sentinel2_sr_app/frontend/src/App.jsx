@@ -30,6 +30,7 @@ const VIEW_OPTIONS = [
 const BOX_SIZE_OPTIONS = [
   { id: '0.35', label: '350 m (Micro · ~35px)', shortLabel: '350 m', halfKm: 0.175 },
   { id: '0.5', label: '500 m (Campus · ~50px)', shortLabel: '500 m', halfKm: 0.25 },
+  { id: '0.64', label: '640 m (Notebook · ~64px)', shortLabel: '640 m', halfKm: 0.305 },
   { id: '0.75', label: '750 m (District · ~75px)', shortLabel: '750 m', halfKm: 0.375 },
   { id: '1.0', label: '1 km (Balanced · ~96px)', shortLabel: '1 km', halfKm: 0.48 },
   { id: '1.2', label: '1.2 km (Max Tiled · ~120px)', shortLabel: '1.2 km', halfKm: 0.60 },
@@ -87,7 +88,7 @@ export default function App() {
   const [boxPx, setBoxPx] = useState({ w: 220, h: 220 })
   const [mapZoom, setMapZoom] = useState(1.85)
   const [boxSizeId, setBoxSizeId] = useState('1.0')
-  const activeBox = BOX_SIZE_OPTIONS.find((b) => b.id === boxSizeId) || BOX_SIZE_OPTIONS[3]
+  const activeBox = BOX_SIZE_OPTIONS.find((b) => b.id === boxSizeId) || BOX_SIZE_OPTIONS.find((b) => b.id === '1.0') || BOX_SIZE_OPTIONS[0]
   const boxHalfKmRef = useRef(activeBox.halfKm)
   boxHalfKmRef.current = activeBox.halfKm
 
