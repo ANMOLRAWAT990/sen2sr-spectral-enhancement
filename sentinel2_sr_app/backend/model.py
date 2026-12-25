@@ -459,20 +459,20 @@ class SREngine:
             H_hr, W_hr = bic_np.shape[1], bic_np.shape[2]
             ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
             if ref_rgb is not None:
-                # Linearize ESRI sRGB (gamma 2.2) before FFT alignment & p2-p98 match to S2 linear reflectance
-                ref_rgb = np.power(np.clip(ref_rgb, 0.0, 1.0), 2.2)
-                ref_rgb = align_t0_to_t1_fft(ref_rgb, bic_np[:3])
+                # Soft gamma linearization (1.4) + p2-p98 match preserves crisp midtone roof/road edges without black-spot overshoot
+                ref_rgb = np.power(np.clip(ref_rgb, 0.0, 1.0), 1.4)
                 for b in range(3):
                     hl, hh = np.percentile(ref_rgb[b], [2, 98])
                     ll, lh = np.percentile(bic_np[b], [2, 98])
                     if hh - hl > 1e-4:
                         ref_rgb[b] = np.clip((ref_rgb[b] - hl) / (hh - hl) * (lh - ll) + ll, 0.0, 1.0)
+                has_real_ref = True
             else:
                 ref_rgb = bic_np[:3]
+                has_real_ref = False
             sess = self._open_session(self.changeguided_path)
-            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if not np.allclose(ref_rgb, bic_np[:3]) else None)
-            # Prevent negative high-pass overshoot from clamping forest/alley shadows to 0
-            sr_np = np.maximum(sr_np, bic_np * 0.45)
+            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None)
+            sr_np = np.maximum(sr_np, bic_np * 0.50)
             del sess
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0

@@ -69,31 +69,21 @@ def _grad_mag_2d(img_2d: np.ndarray) -> np.ndarray:
     return np.hypot(gx, gy)
 
 
-def _subpixel_shift_rgb(arr: np.ndarray, dy: float, dx: float) -> np.ndarray:
-    """Bilinear sub-pixel shift of (3, H, W) array with edge clamping (no wrap-around)."""
+def _int_shift_rgb(arr: np.ndarray, dy: int, dx: int) -> np.ndarray:
+    """Zero-blur integer pixel shift of (3, H, W) array with edge clamping."""
+    if dy == 0 and dx == 0:
+        return arr
     _, H, W = arr.shape
-    ys = np.clip(np.arange(H, dtype=np.float32) - dy, 0.0, H - 1.0)
-    xs = np.clip(np.arange(W, dtype=np.float32) - dx, 0.0, W - 1.0)
-    y0 = np.floor(ys).astype(np.int32)
-    x0 = np.floor(xs).astype(np.int32)
-    y1 = np.minimum(y0 + 1, H - 1)
-    x1 = np.minimum(x0 + 1, W - 1)
-    wy = (ys - y0)[:, None]
-    wx = (xs - x0)[None, :]
     out = np.empty_like(arr)
+    ys = np.clip(np.arange(H) - dy, 0, H - 1)
+    xs = np.clip(np.arange(W) - dx, 0, W - 1)
     for c in range(arr.shape[0]):
-        ch = arr[c]
-        out[c] = (
-            (1.0 - wy) * (1.0 - wx) * ch[y0[:, None], x0[None, :]]
-            + (1.0 - wy) * wx * ch[y0[:, None], x1[None, :]]
-            + wy * (1.0 - wx) * ch[y1[:, None], x0[None, :]]
-            + wy * wx * ch[y1[:, None], x1[None, :]]
-        )
+        out[c] = arr[c][ys[:, None], xs[None, :]]
     return out
 
 
-def align_t0_to_t1_fft(ref_rgb: np.ndarray, bic_rgb: np.ndarray, max_shift: int = 16) -> np.ndarray:
-    """Hann-windowed gradient phase correlation with sub-pixel parabolic refinement (pure NumPy)."""
+def align_t0_to_t1_fft(ref_rgb: np.ndarray, bic_rgb: np.ndarray, max_shift: int = 12) -> np.ndarray:
+    """Hann-windowed gradient phase correlation with zero-blur integer shift (preserves 2.5m edge crispness)."""
     g_ref = _grad_mag_2d(ref_rgb.mean(axis=0))
     g_bic = _grad_mag_2d(bic_rgb.mean(axis=0))
     H, W = g_bic.shape
@@ -107,22 +97,12 @@ def align_t0_to_t1_fft(ref_rgb: np.ndarray, bic_rgb: np.ndarray, max_shift: int 
     cross = f1 * np.conj(f2)
     corr = np.fft.irfft2(cross / (np.abs(cross) + 1e-8), s=(H, W))
 
-    # Restrict search to [-max_shift, +max_shift]
     corr_c = np.fft.fftshift(corr)
     cy, cx = H // 2, W // 2
-    y_lo, y_hi = max(1, cy - max_shift), min(H - 1, cy + max_shift + 1)
-    x_lo, x_hi = max(1, cx - max_shift), min(W - 1, cx + max_shift + 1)
+    y_lo, y_hi = max(0, cy - max_shift), min(H, cy + max_shift + 1)
+    x_lo, x_hi = max(0, cx - max_shift), min(W, cx + max_shift + 1)
     sub = corr_c[y_lo:y_hi, x_lo:x_hi]
     sy, sx = np.unravel_index(np.argmax(sub), sub.shape)
-    py, px = y_lo + sy, x_lo + sx
-
-    # Parabolic sub-pixel peak interpolation
-    def _parab(v_m, v_0, v_p):
-        denom = 2.0 * (v_m - 2.0 * v_0 + v_p)
-        return float(np.clip((v_m - v_p) / denom, -0.5, 0.5)) if abs(denom) > 1e-8 else 0.0
-
-    dy = (py - cy) + _parab(corr_c[py - 1, px], corr_c[py, px], corr_c[py + 1, px])
-    dx = (px - cx) + _parab(corr_c[py, px - 1], corr_c[py, px], corr_c[py, px + 1])
-    if abs(dy) < 0.05 and abs(dx) < 0.05:
-        return ref_rgb
-    return _subpixel_shift_rgb(ref_rgb, dy, dx)
+    dy = int((y_lo + sy) - cy)
+    dx = int((x_lo + sx) - cx)
+    return _int_shift_rgb(ref_rgb, dy, dx)
