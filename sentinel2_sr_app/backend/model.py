@@ -283,18 +283,22 @@ def run_tiled_changeguided(
     sess: ort.InferenceSession,
     lr_np: np.ndarray,
     hr_ref_rgb: np.ndarray,
+    bic_rgb: Optional[np.ndarray] = None,
     patch: int = 64,
     stride: int = 48,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Reflect-padded Hann-window 4x ChangeGuidedRefSR inference with 6-frame lr6 + 3-band hr_ref."""
+    """Reflect-padded Hann-window 4x ChangeGuidedRefSR inference with per-tile local T0 alignment."""
     _, H, W = lr_np.shape
     pad_h = max(0, patch - H)
     pad_w = max(0, patch - W)
     inp = lr_np.astype(np.float32, copy=False)
     ref = hr_ref_rgb.astype(np.float32, copy=False)
+    bic = bic_rgb.astype(np.float32, copy=False) if bic_rgb is not None else None
     if pad_h or pad_w:
         inp = np.pad(inp, ((0, 0), (0, pad_h), (0, pad_w)), mode="reflect")
         ref = np.pad(ref, ((0, 0), (0, pad_h * 4), (0, pad_w * 4)), mode="reflect")
+        if bic is not None:
+            bic = np.pad(bic, ((0, 0), (0, pad_h * 4), (0, pad_w * 4)), mode="reflect")
     _, Hp, Wp = inp.shape
 
     out_acc = np.zeros((4, Hp * 4, Wp * 4), dtype=np.float32)
@@ -312,7 +316,11 @@ def run_tiled_changeguided(
     for y in ys:
         for x in xs:
             tile_lr6 = np.repeat(inp[None, None, :, y : y + patch, x : x + patch], 6, axis=1)
-            tile_ref = ref[None, :, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
+            tile_ref_3d = ref[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
+            if bic is not None:
+                tile_bic_3d = bic[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
+                tile_ref_3d = align_t0_to_t1_fft(tile_ref_3d, tile_bic_3d, max_shift=8)
+            tile_ref = tile_ref_3d[None]
             sr_t, chg_t = sess.run(["sr_final", "m_change"], {"lr6": tile_lr6, "hr_ref": tile_ref})
             out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += np.clip(sr_t.squeeze(0), 0.0, 1.0) * win
             chg_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += np.clip(chg_t.squeeze(0), 0.0, 1.0) * win
@@ -462,7 +470,7 @@ class SREngine:
             else:
                 ref_rgb = bic_np[:3]
             sess = self._open_session(self.changeguided_path)
-            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb)
+            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if not np.allclose(ref_rgb, bic_np[:3]) else None)
             # Prevent negative high-pass overshoot from clamping forest/alley shadows to 0
             sr_np = np.maximum(sr_np, bic_np * 0.45)
             del sess
