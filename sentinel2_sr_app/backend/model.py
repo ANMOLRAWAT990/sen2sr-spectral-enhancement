@@ -213,10 +213,10 @@ def _arr_to_b64_png(rgb_u8: np.ndarray) -> str:
 
 def _shared_display_bounds(bic_np: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Computes shared haze-floor and highlight ceiling once from bicubic L2A so all models render fairly."""
-    rgb_lo = float(np.clip(np.percentile(bic_np[:3], 1.0) * 0.85, 0.0, 0.04))
+    rgb_lo = float(np.clip(np.percentile(bic_np[:3], 0.5) * 0.55, 0.0, 0.012))
     rgb_hi = float(np.clip(np.percentile(bic_np[:3], 99.5) * 1.15, 0.28, 0.45))
     nir_cube = bic_np[[3, 0, 1]]
-    nir_lo = float(np.clip(np.percentile(nir_cube, 1.0) * 0.85, 0.0, 0.04))
+    nir_lo = float(np.clip(np.percentile(nir_cube, 0.5) * 0.55, 0.0, 0.012))
     nir_hi = float(np.clip(np.percentile(nir_cube, 99.5) * 1.15, 0.34, 0.55))
     return (
         np.full(3, rgb_lo, dtype=np.float32),
@@ -237,7 +237,7 @@ def _smooth3_delta(arr: np.ndarray) -> np.ndarray:
 def _tone_map_l2a(hwc: np.ndarray, lo: np.ndarray, hi: np.ndarray, min_span: float) -> np.ndarray:
     lin = np.clip((hwc - lo) / np.maximum(hi - lo, min_span), 0.0, 1.0)
     g = np.power(lin, 1.0 / 2.2)
-    return np.clip(0.75 * g + 0.25 * (g * g * (3.0 - 2.0 * g)), 0.0, 1.0)
+    return np.clip(0.85 * g + 0.15 * (g * g * (3.0 - 2.0 * g)), 0.0, 1.0)
 
 
 def render_views_b64(
@@ -451,12 +451,13 @@ class SREngine:
         # Anchor low-frequency radiometry to native 10m bicubic so GAN models (04d/04f/06c) never wash out/lighten
         sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
         sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
-        # Luminance-preserving shadow floor: stops negative high-pass/anchor dips from creating black specks while keeping SAM intact
+        # Luminance + per-band shadow floor: prevents individual bands collapsing below lo_rgb into navy/black holes
         sr_lum_raw = sr_np[:3].mean(axis=0)
         sr_lum = np.maximum(sr_lum_raw, 1e-6)
         bic_lum = bic_np[:3].mean(axis=0)
-        scale = np.where(sr_lum < bic_lum * 0.48, (bic_lum * 0.48) / sr_lum, 1.0)
-        sr_np = np.where(sr_lum_raw[None] <= 1e-4, bic_np * 0.48, sr_np * scale[None])
+        scale = np.where(sr_lum < bic_lum * 0.58, (bic_lum * 0.58) / sr_lum, 1.0)
+        sr_np = np.where(sr_lum_raw[None] <= 1e-4, bic_np * 0.58, sr_np * scale[None])
+        sr_np = np.maximum(sr_np, bic_np * 0.62)
         sr_np = np.clip(sr_np, 0.0, 1.0)
         return {
             "label": MODEL_LABELS[key],
