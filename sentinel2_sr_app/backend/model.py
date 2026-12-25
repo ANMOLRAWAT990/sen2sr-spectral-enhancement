@@ -451,8 +451,9 @@ class SREngine:
             H_hr, W_hr = bic_np.shape[1], bic_np.shape[2]
             ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
             if ref_rgb is not None:
+                # Linearize ESRI sRGB (gamma 2.2) before FFT alignment & p2-p98 match to S2 linear reflectance
+                ref_rgb = np.power(np.clip(ref_rgb, 0.0, 1.0), 2.2)
                 ref_rgb = align_t0_to_t1_fft(ref_rgb, bic_np[:3])
-                # Match ESRI sRGB [0..1] contrast to Sentinel-2 L2A reflectance [p2..p98] so HF edges don't overshoot to 0
                 for b in range(3):
                     hl, hh = np.percentile(ref_rgb[b], [2, 98])
                     ll, lh = np.percentile(bic_np[b], [2, 98])
@@ -462,6 +463,8 @@ class SREngine:
                 ref_rgb = bic_np[:3]
             sess = self._open_session(self.changeguided_path)
             sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb)
+            # Prevent negative high-pass overshoot from clamping forest/alley shadows to 0
+            sr_np = np.maximum(sr_np, bic_np * 0.45)
             del sess
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0
