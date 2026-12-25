@@ -452,6 +452,12 @@ class SREngine:
             ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
             if ref_rgb is not None:
                 ref_rgb = align_t0_to_t1_fft(ref_rgb, bic_np[:3])
+                # Match ESRI sRGB [0..1] contrast to Sentinel-2 L2A reflectance [p2..p98] so HF edges don't overshoot to 0
+                for b in range(3):
+                    hl, hh = np.percentile(ref_rgb[b], [2, 98])
+                    ll, lh = np.percentile(bic_np[b], [2, 98])
+                    if hh - hl > 1e-4:
+                        ref_rgb[b] = np.clip((ref_rgb[b] - hl) / (hh - hl) * (lh - ll) + ll, 0.0, 1.0)
             else:
                 ref_rgb = bic_np[:3]
             sess = self._open_session(self.changeguided_path)
