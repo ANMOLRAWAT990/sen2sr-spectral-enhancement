@@ -425,10 +425,12 @@ class SREngine:
         sr_dn = sr_np[:, : H_lr * 4, : W_lr * 4].reshape(4, H_lr, 4, W_lr, 4).mean(axis=(2, 4))
         sr_np = np.clip(sr_np + (bic_np - _bicubic_4x(sr_dn)), 0.0, 1.0)
         # Luminance-preserving shadow floor: stops negative high-pass/anchor dips from creating black specks while keeping SAM intact
-        sr_lum = np.maximum(sr_np[:3].mean(axis=0), 1e-6)
+        sr_lum_raw = sr_np[:3].mean(axis=0)
+        sr_lum = np.maximum(sr_lum_raw, 1e-6)
         bic_lum = bic_np[:3].mean(axis=0)
         scale = np.where(sr_lum < bic_lum * 0.48, (bic_lum * 0.48) / sr_lum, 1.0)
-        sr_np = np.clip(sr_np * scale[None], 0.0, 1.0)
+        sr_np = np.where(sr_lum_raw[None] <= 1e-4, bic_np * 0.48, sr_np * scale[None])
+        sr_np = np.clip(sr_np, 0.0, 1.0)
         return {
             "label": MODEL_LABELS[key],
             "images": render_views_b64(sr_np, lo_rgb, hi_rgb, lo_nir, hi_nir, bic_np, already_srgb=already_srgb),
@@ -508,7 +510,7 @@ class SREngine:
         if self.changeguided_path:
             tm0 = time.perf_counter()
             H_hr, W_hr = bic_np.shape[1], bic_np.shape[2]
-            ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr))
+            ref_rgb = fetch_esri_t0_rgb(bounds, (H_hr, W_hr), bic_rgb=bic_np[:3])
             if ref_rgb is not None:
                 for b in range(3):
                     hl, hh = np.percentile(ref_rgb[b], [2, 98])
@@ -520,11 +522,12 @@ class SREngine:
                 ref_rgb = bic_np[:3]
                 has_real_ref = False
             sess = self._open_session(self.changeguided_path)
-            sr_cg, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None, lr6_np=lr6_np)
+            # Global/smooth LK flow already aligns ref_rgb seamlessly; pass bic_rgb=None to prevent per-tile seam jumps
+            sr_cg, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=None, lr6_np=lr6_np)
             del sess
             # Prioritize active 6-frame STAC base (sr_mt_cache) and engrave ChangeGuided T0 structural walls where unchanged
             if sr_mt_cache is not None and has_real_ref:
-                sr_np = np.clip(sr_mt_cache + 1.6 * (1.0 - chg_np) * (sr_cg - sr_mt_cache), 0.0, 1.0)
+                sr_np = np.clip(sr_mt_cache + 1.25 * (1.0 - chg_np) * (sr_cg - sr_mt_cache), 0.0, 1.0)
             else:
                 sr_np = sr_cg
             del sr_cg, sr_mt_cache

@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import rasterio
 from pystac_client import Client
+from rasterio.enums import Resampling
 from rasterio.vrt import WarpedVRT
 from rasterio.windows import from_bounds
 
@@ -101,7 +102,7 @@ def _read_item_window(
             offsets.append(float(raster_meta.get("offset", 0.0)))
 
             with rasterio.open(asset.href) as src:
-                with WarpedVRT(src, crs="EPSG:4326") as vrt:
+                with WarpedVRT(src, crs="EPSG:4326", resampling=Resampling.bilinear) as vrt:
                     win = from_bounds(*bbox, transform=vrt.transform)
                     if target_hw is None:
                         raw_arr = vrt.read(1, window=win).astype(np.float32)
@@ -135,6 +136,59 @@ def _read_item_window(
     if cube.shape[1] < 16 or cube.shape[2] < 16:
         return None
     return cube
+
+
+def _edge_mag(cube_rgb: np.ndarray) -> np.ndarray:
+    lum = cube_rgb.mean(axis=0)
+    gx = np.diff(lum, axis=1, prepend=lum[:, :1])
+    gy = np.diff(lum, axis=0, prepend=lum[:1, :])
+    return np.hypot(gx, gy)
+
+
+def _subpix_shift_lr(target_e: np.ndarray, moving_e: np.ndarray, max_s: int = 4, upsample: int = 40) -> Tuple[float, float]:
+    h, w = target_e.shape
+    win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
+    a = (target_e - target_e.mean()) * win
+    b = (moving_e - moving_e.mean()) * win
+    prod = np.fft.rfft2(a) * np.conj(np.fft.rfft2(b))
+    cc = np.fft.fftshift(np.fft.irfft2(prod, s=(h, w)))
+    cy, cx = h // 2, w // 2
+    ms_y, ms_x = min(max_s, cy - 1), min(max_s, cx - 1)
+    if ms_y < 1 or ms_x < 1:
+        return 0.0, 0.0
+    sub = cc[cy - ms_y : cy + ms_y + 1, cx - ms_x : cx + ms_x + 1]
+    iy, ix = np.unravel_index(np.argmax(sub), sub.shape)
+    dy0, dx0 = iy - ms_y, ix - ms_x
+    r = 1.1
+    m = int(round(2 * r * upsample)) + 1
+    offs_y = np.linspace(dy0 - r, dy0 + r, m)
+    offs_x = np.linspace(dx0 - r, dx0 + r, m)
+    ky, kx = np.fft.fftfreq(h), np.fft.rfftfreq(w)
+    w_r = np.ones_like(kx) * 2.0
+    w_r[0] = 1.0
+    if w % 2 == 0:
+        w_r[-1] = 1.0
+    loc = np.real(
+        np.exp(2j * math.pi * np.outer(offs_y, ky))
+        @ (prod * w_r[None, :])
+        @ np.exp(2j * math.pi * np.outer(kx, offs_x))
+    )
+    ry, rx = np.unravel_index(np.argmax(loc), loc.shape)
+    return float(offs_y[ry]), float(offs_x[rx])
+
+
+def _fourier_shift_cube(arr: np.ndarray, dy: float, dx: float) -> np.ndarray:
+    if abs(dy) < 0.015 and abs(dx) < 0.015:
+        return arr
+    pad = 12
+    _, h, w = arr.shape
+    ap = np.pad(arr, ((0, 0), (pad, pad), (pad, pad)), mode="reflect")
+    hp, wp = ap.shape[1], ap.shape[2]
+    ky = np.fft.fftfreq(hp)[:, None]
+    kx = np.fft.rfftfreq(wp)[None, :]
+    ramp = np.exp(-2j * math.pi * (ky * dy + kx * dx))
+    out = np.fft.irfft2(np.fft.rfft2(ap, axes=(1, 2)) * ramp[None], s=(hp, wp), axes=(1, 2))
+    return np.clip(out[:, pad : pad + h, pad : pad + w], 0.0, 1.0).astype(np.float32)
 
 
 def _is_locally_cloud_free(cube: np.ndarray) -> bool:
@@ -245,6 +299,11 @@ def fetch_stac_s2_window(
                         break
 
     unique_count = len(frames)
+    if unique_count > 1:
+        ref_e = _edge_mag(frames[0][:3])
+        for idx in range(1, unique_count):
+            dy, dx = _subpix_shift_lr(ref_e, _edge_mag(frames[idx][:3]))
+            frames[idx] = _fourier_shift_cube(frames[idx], dy, dx)
     while len(frames) < k_frames:
         frames.append(anchor_cube)
 
