@@ -107,13 +107,48 @@ def _grad_l1(arr: np.ndarray) -> float:
     return float(dx + dy)
 
 
-def run_tiled_sr(sess: ort.InferenceSession, lr_np: np.ndarray, patch: int = 64, stride: int = 48) -> np.ndarray:
+def run_tiled_sr(
+    sess: ort.InferenceSession,
+    lr_np: np.ndarray,
+    patch: int = 64,
+    stride: int = 48,
+    lr6_np: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """Reflect-padded Hann-window 4x ONNX SR inference for arbitrary HxW tiles (4D single or 5D multi-temp)."""
     in_meta = sess.get_inputs()[0]
     in_name = in_meta.name
     is_5d = len(in_meta.shape) == 5
     t_frames = in_meta.shape[1] if (is_5d and isinstance(in_meta.shape[1], int)) else 6
     out_name = sess.get_outputs()[0].name
+
+    if is_5d and lr6_np is not None:
+        _, H, W = lr_np.shape
+        pad_h = max(0, patch - H)
+        pad_w = max(0, patch - W)
+        inp6 = lr6_np[:t_frames].astype(np.float32, copy=False)
+        if pad_h or pad_w:
+            inp6 = np.pad(inp6, ((0, 0), (0, pad_h), (0, pad_w), (0, 0)), mode="reflect") if False else np.pad(
+                inp6, ((0, 0), (0, 0), (0, pad_h), (0, pad_w)), mode="reflect"
+            )
+        _, _, Hp, Wp = inp6.shape
+        if H <= 96 and W <= 96 and not (pad_h or pad_w):
+            return np.clip(sess.run([out_name], {in_name: inp6[None]})[0].squeeze(0), 0.0, 1.0)
+        out_acc = np.zeros((4, Hp * 4, Wp * 4), dtype=np.float32)
+        w_acc = np.zeros((1, Hp * 4, Wp * 4), dtype=np.float32)
+        win = _hann_2d(patch * 4, patch * 4)[None]
+        ys = list(range(0, Hp - patch + 1, stride))
+        xs = list(range(0, Wp - patch + 1, stride))
+        if ys[-1] != Hp - patch:
+            ys.append(Hp - patch)
+        if xs[-1] != Wp - patch:
+            xs.append(Wp - patch)
+        for y in ys:
+            for x in xs:
+                tile6 = inp6[None, :, :, y : y + patch, x : x + patch]
+                sr_t = np.clip(sess.run([out_name], {in_name: tile6})[0].squeeze(0), 0.0, 1.0)
+                out_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += sr_t * win
+                w_acc[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4] += win
+        return np.clip(out_acc / np.maximum(w_acc, 1e-6), 0.0, 1.0)[:, : H * 4, : W * 4]
 
     def _run_tile(tile_4d: np.ndarray) -> np.ndarray:
         feed = np.repeat(tile_4d[:, None], t_frames, axis=1) if is_5d else tile_4d
@@ -286,20 +321,22 @@ def run_tiled_changeguided(
     bic_rgb: Optional[np.ndarray] = None,
     patch: int = 64,
     stride: int = 48,
+    lr6_np: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Reflect-padded Hann-window 4x ChangeGuidedRefSR inference with per-tile local T0 alignment."""
+    """Reflect-padded Hann-window 4x ChangeGuidedRefSR inference with 6-frame lr6 + per-tile local T0 alignment."""
     _, H, W = lr_np.shape
     pad_h = max(0, patch - H)
     pad_w = max(0, patch - W)
     inp = lr_np.astype(np.float32, copy=False)
+    inp6 = lr6_np.astype(np.float32, copy=False) if lr6_np is not None else np.repeat(inp[None], 6, axis=0)
     ref = hr_ref_rgb.astype(np.float32, copy=False)
     bic = bic_rgb.astype(np.float32, copy=False) if bic_rgb is not None else None
     if pad_h or pad_w:
-        inp = np.pad(inp, ((0, 0), (0, pad_h), (0, pad_w)), mode="reflect")
+        inp6 = np.pad(inp6, ((0, 0), (0, 0), (0, pad_h), (0, pad_w)), mode="reflect")
         ref = np.pad(ref, ((0, 0), (0, pad_h * 4), (0, pad_w * 4)), mode="reflect")
         if bic is not None:
             bic = np.pad(bic, ((0, 0), (0, pad_h * 4), (0, pad_w * 4)), mode="reflect")
-    _, Hp, Wp = inp.shape
+    _, _, Hp, Wp = inp6.shape
 
     out_acc = np.zeros((4, Hp * 4, Wp * 4), dtype=np.float32)
     chg_acc = np.zeros((1, Hp * 4, Wp * 4), dtype=np.float32)
@@ -315,7 +352,7 @@ def run_tiled_changeguided(
 
     for y in ys:
         for x in xs:
-            tile_lr6 = np.repeat(inp[None, None, :, y : y + patch, x : x + patch], 6, axis=1)
+            tile_lr6 = inp6[None, :, :, y : y + patch, x : x + patch]
             tile_ref_3d = ref[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
             if bic is not None:
                 tile_bic_3d = bic[:, y * 4 : (y + patch) * 4, x * 4 : (x + patch) * 4]
@@ -419,7 +456,13 @@ class SREngine:
         gc.collect()
         return entry
 
-    def process_cube(self, lr_np: np.ndarray, include_mamba: bool = False, bounds: Optional[List[List[float]]] = None) -> Dict:
+    def process_cube(
+        self,
+        lr_np: np.ndarray,
+        include_mamba: bool = False,
+        bounds: Optional[List[List[float]]] = None,
+        lr6_np: Optional[np.ndarray] = None,
+    ) -> Dict:
         t0 = time.perf_counter()
         bic_np = _bicubic_4x(lr_np)
         bic_grad = _grad_l1(bic_np)
@@ -449,7 +492,7 @@ class SREngine:
         for key, path in self.model_paths.items():
             tm0 = time.perf_counter()
             sess = self._open_session(path)
-            sr_np = run_tiled_sr(sess, lr_np)
+            sr_np = run_tiled_sr(sess, lr_np, lr6_np=lr6_np)
             del sess
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0
@@ -476,7 +519,7 @@ class SREngine:
                 ref_rgb = bic_np[:3]
                 has_real_ref = False
             sess = self._open_session(self.changeguided_path)
-            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None)
+            sr_np, chg_np = run_tiled_changeguided(sess, lr_np, ref_rgb, bic_rgb=bic_np[:3] if has_real_ref else None, lr6_np=lr6_np)
             del sess
             gc.collect()
             ms = (time.perf_counter() - tm0) * 1000.0

@@ -4,6 +4,7 @@ Enforces <= 1.2 km bounding-box cap and handles PB >= 04.00 (-1000 offset) via S
 """
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -79,101 +80,180 @@ def list_stac_scenes(
     return scenes
 
 
+def _read_item_window(
+    item,
+    bbox: List[float],
+    band_keys: List[str],
+    target_hw: Optional[Tuple[int, int]] = None,
+) -> Optional[np.ndarray]:
+    """Reads and calibrates [B04, B03, B02, B08] over bbox for one STAC item."""
+    raw_bands, scales, offsets = [], [], []
+    with rasterio.Env(
+        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+        AWS_NO_SIGN_REQUEST="YES",
+        GDAL_CACHEMAX=16,
+        CPL_VSIL_CURL_CHUNK_SIZE="131072",
+    ):
+        for bk in band_keys:
+            asset = item.assets[bk]
+            raster_meta = (asset.extra_fields.get("raster:bands") or [{}])[0]
+            scales.append(float(raster_meta.get("scale", 0.0001)))
+            offsets.append(float(raster_meta.get("offset", 0.0)))
+
+            with rasterio.open(asset.href) as src:
+                with WarpedVRT(src, crs="EPSG:4326") as vrt:
+                    win = from_bounds(*bbox, transform=vrt.transform)
+                    if target_hw is None:
+                        raw_arr = vrt.read(1, window=win).astype(np.float32)
+                        target_hw = raw_arr.shape
+                    else:
+                        raw_arr = vrt.read(1, window=win, out_shape=target_hw).astype(np.float32)
+
+                    if raw_arr.size == 0 or float(np.mean(raw_arr > 0.0)) < 0.95:
+                        return None
+                    raw_bands.append(raw_arr)
+
+    if len(raw_bands) < 4:
+        return None
+
+    vis_p5 = min(float(np.percentile(raw_bands[i], 5)) for i in range(3))
+    apply_pb04_offset = vis_p5 >= 800.0
+
+    bands = []
+    for raw_arr, scale, offset in zip(raw_bands, scales, offsets):
+        if apply_pb04_offset and offset != 0.0:
+            arr = np.maximum(0.0, raw_arr * scale + offset)
+        elif apply_pb04_offset and raw_arr.max() > 255.0:
+            arr = np.maximum(0.0, raw_arr - 1000.0) / 10000.0
+        elif raw_arr.max() > 2.0:
+            arr = raw_arr * scale
+        else:
+            arr = raw_arr
+        bands.append(np.clip(arr, 0.0, 1.0))
+
+    cube = np.stack(bands, axis=0)
+    if cube.shape[1] < 16 or cube.shape[2] < 16:
+        return None
+    return cube
+
+
+def _is_locally_cloud_free(cube: np.ndarray) -> bool:
+    """Rejects local 1 km boxes with bright cloud pixels (visible p95 >= 0.42)."""
+    return float(np.percentile(cube[:3], 95)) < 0.42
+
+
 def fetch_stac_s2_window(
     bbox: List[float],
     max_cloud: float = 20.0,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     scene_id: Optional[str] = None,
+    k_frames: int = 6,
 ) -> Dict:
     """
-    Fetches a cloud-free Sentinel-2 L2A 4-band [B04, B03, B02, B08] window
-    over bbox = [west, south, east, north] in EPSG:4326.
+    Fetches a cloud-free Sentinel-2 L2A anchor [B04, B03, B02, B08] window AND up to
+    k_frames (6) distinct-date locally cloud-free revisits for Multi-Temporal SR.
     """
     w_km, h_km = bbox_km(bbox)
     if w_km > MAX_BOX_KM or h_km > MAX_BOX_KM:
         raise ValueError(f"Viewport too large ({w_km:.2f} x {h_km:.2f} km). Zoom in to <= {MAX_BOX_KM} km.")
 
     client = Client.open(STAC_URL)
+    band_keys = ["red", "green", "blue", "nir"]  # B04, B03, B02, B08 in Earth Search STAC
+
+    # Always also query low-cloud recent pool so Multi-Temporal gets ~0% cloud helper frames
+    pool_kwargs = {
+        "collections": ["sentinel-2-l2a"],
+        "bbox": bbox,
+        "query": {"eo:cloud_cover": {"lt": max(max_cloud, 15.0)}},
+        "sortby": [{"field": "properties.datetime", "direction": "desc"}],
+        "max_items": 30,
+    }
+    dt_range = _build_datetime_range(start_date, end_date)
+    if dt_range:
+        pool_kwargs["datetime"] = dt_range
+
     if scene_id:
-        search = client.search(collections=["sentinel-2-l2a"], ids=[scene_id], max_items=1)
+        anchor_items = list(client.search(collections=["sentinel-2-l2a"], ids=[scene_id], max_items=1).items())
+        pool_items = list(client.search(**pool_kwargs).items())
+        items = anchor_items + [it for it in pool_items if it.id != scene_id]
     else:
-        kwargs = {
-            "collections": ["sentinel-2-l2a"],
-            "bbox": bbox,
-            "query": {"eo:cloud_cover": {"lt": max_cloud}},
-            "sortby": [{"field": "properties.datetime", "direction": "desc"}],
-            "max_items": 8,
-        }
-        dt_range = _build_datetime_range(start_date, end_date)
-        if dt_range:
-            kwargs["datetime"] = dt_range
-        search = client.search(**kwargs)
-    items = list(search.items())
+        items = list(client.search(**pool_kwargs).items())
+        # Prefer lowest cloud cover first when auto-selecting anchor, keeping newest tie-break
+        items.sort(key=lambda it: (round(float(it.properties.get("eo:cloud_cover") or 99.0), 1), it.properties.get("datetime", "")))
+
     if not items:
         raise ValueError(f"No Sentinel-2 L2A scene found with < {max_cloud}% cloud cover for this area.")
 
-    band_keys = ["red", "green", "blue", "nir"]  # B04, B03, B02, B08 in Earth Search STAC
+    anchor_item, anchor_cube = None, None
     for item in items:
-        raw_bands, scales, offsets = [], [], []
-        target_hw = None
-        valid_tile = True
-        with rasterio.Env(
-            GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-            AWS_NO_SIGN_REQUEST="YES",
-            GDAL_CACHEMAX=16,
-            CPL_VSIL_CURL_CHUNK_SIZE="131072",
-        ):
-            for bk in band_keys:
-                asset = item.assets[bk]
-                href = asset.href
-                raster_meta = (asset.extra_fields.get("raster:bands") or [{}])[0]
-                scales.append(float(raster_meta.get("scale", 0.0001)))
-                offsets.append(float(raster_meta.get("offset", 0.0)))
+        c = _read_item_window(item, bbox, band_keys)
+        if c is not None and (scene_id or _is_locally_cloud_free(c)):
+            anchor_item, anchor_cube = item, c
+            break
+    if anchor_cube is None:
+        # Fallback without local cloud check if all candidates had bright roofs
+        for item in items:
+            c = _read_item_window(item, bbox, band_keys)
+            if c is not None:
+                anchor_item, anchor_cube = item, c
+                break
+    if anchor_cube is None:
+        raise ValueError("Found Sentinel-2 scenes, but they were nodata borders or too small for this box. Pan slightly and retry.")
 
-                with rasterio.open(href) as src:
-                    with WarpedVRT(src, crs="EPSG:4326") as vrt:
-                        win = from_bounds(*bbox, transform=vrt.transform)
-                        if target_hw is None:
-                            raw_arr = vrt.read(1, window=win).astype(np.float32)
-                            target_hw = raw_arr.shape
-                        else:
-                            raw_arr = vrt.read(1, window=win, out_shape=target_hw).astype(np.float32)
+    target_hw = (anchor_cube.shape[1], anchor_cube.shape[2])
+    anchor_day = anchor_item.properties.get("datetime", "")[:10]
 
-                        if raw_arr.size == 0 or float(np.mean(raw_arr > 0.0)) < 0.95:
-                            valid_tile = False
-                            break
-                        raw_bands.append(raw_arr)
+    # Collect up to k_frames - 1 distinct-date locally cloud-free helper frames (lowest cloud first)
+    helper_cands = [
+        it for it in items
+        if it.id != anchor_item.id and it.properties.get("datetime", "")[:10] != anchor_day
+    ]
+    helper_cands.sort(key=lambda it: float(it.properties.get("eo:cloud_cover") or 99.0))
+    seen_days = {anchor_day}
+    dedup_helpers = []
+    for it in helper_cands:
+        day = it.properties.get("datetime", "")[:10]
+        if day not in seen_days:
+            seen_days.add(day)
+            dedup_helpers.append(it)
+        if len(dedup_helpers) >= (k_frames + 4):
+            break
 
-        if not valid_tile or len(raw_bands) < 4:
-            continue
+    frames = [anchor_cube]
+    if dedup_helpers and k_frames > 1:
+        def _fetch_helper(it):
+            try:
+                c = _read_item_window(it, bbox, band_keys, target_hw=target_hw)
+                if c is not None and _is_locally_cloud_free(c):
+                    return c
+            except Exception:
+                return None
+            return None
 
-        # Decide PB 04.00 (+1000 DN) offset consistently across ALL 4 bands using visible bands' 5th percentile
-        vis_p5 = min(float(np.percentile(raw_bands[i], 5)) for i in range(3))
-        apply_pb04_offset = vis_p5 >= 800.0
+        need = k_frames - 1
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            # Fetch exact needed count first so we don't waste S3 reads on extra dates
+            for c in ex.map(_fetch_helper, dedup_helpers[:need]):
+                if c is not None:
+                    frames.append(c)
+            if len(frames) < k_frames and len(dedup_helpers) > need:
+                for c in ex.map(_fetch_helper, dedup_helpers[need:]):
+                    if c is not None:
+                        frames.append(c)
+                    if len(frames) >= k_frames:
+                        break
 
-        bands = []
-        for raw_arr, scale, offset in zip(raw_bands, scales, offsets):
-            if apply_pb04_offset and offset != 0.0:
-                arr = np.maximum(0.0, raw_arr * scale + offset)
-            elif apply_pb04_offset and raw_arr.max() > 255.0:
-                arr = np.maximum(0.0, raw_arr - 1000.0) / 10000.0
-            elif raw_arr.max() > 2.0:
-                arr = raw_arr * scale
-            else:
-                arr = raw_arr
-            bands.append(np.clip(arr, 0.0, 1.0))
+    unique_count = len(frames)
+    while len(frames) < k_frames:
+        frames.append(anchor_cube)
 
-        cube = np.stack(bands, axis=0)
-        if cube.shape[1] < 16 or cube.shape[2] < 16:
-            continue
-
-        return {
-            "cube": cube,
-            "scene_id": item.id,
-            "datetime": item.properties.get("datetime", ""),
-            "cloud_cover": item.properties.get("eo:cloud_cover", None),
-            "bounds": [[bbox[1], bbox[0]], [bbox[3], bbox[2]]],
-        }
-
-    raise ValueError("Found Sentinel-2 scenes, but they were nodata borders or too small for this box. Pan slightly and retry.")
+    return {
+        "cube": anchor_cube,
+        "cube6": np.stack(frames[:k_frames], axis=0),
+        "mt_unique_frames": unique_count,
+        "scene_id": anchor_item.id,
+        "datetime": anchor_item.properties.get("datetime", ""),
+        "cloud_cover": anchor_item.properties.get("eo:cloud_cover", None),
+        "bounds": [[bbox[1], bbox[0]], [bbox[3], bbox[2]]],
+    }

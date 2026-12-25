@@ -140,12 +140,18 @@ def enhance_stac(req: StacRequest):
             end_date=req.end_date,
             scene_id=req.scene_id,
         )
-        res = engine.process_cube(stac_data["cube"], include_mamba=req.include_mamba, bounds=stac_data["bounds"])
+        res = engine.process_cube(
+            stac_data["cube"],
+            include_mamba=req.include_mamba,
+            bounds=stac_data["bounds"],
+            lr6_np=stac_data.get("cube6"),
+        )
         res["source"] = {
             "type": "stac",
             "scene_id": stac_data["scene_id"],
             "datetime": stac_data["datetime"],
             "cloud_cover": stac_data["cloud_cover"],
+            "mt_unique_frames": stac_data.get("mt_unique_frames", 1),
             "bounds": stac_data["bounds"],
         }
         return res
