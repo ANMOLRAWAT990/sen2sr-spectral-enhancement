@@ -211,6 +211,27 @@ def _arr_to_b64_png(rgb_u8: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
+def _shared_display_bounds(bic_np: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Computes shared haze-floor and highlight ceiling once from bicubic L2A so all models render fairly."""
+    rgb_lo = float(np.clip(np.percentile(bic_np[:3], 1.0) * 0.85, 0.0, 0.04))
+    rgb_hi = float(np.clip(np.percentile(bic_np[:3], 99.5) * 1.15, 0.28, 0.45))
+    nir_cube = bic_np[[3, 0, 1]]
+    nir_lo = float(np.clip(np.percentile(nir_cube, 1.0) * 0.85, 0.0, 0.04))
+    nir_hi = float(np.clip(np.percentile(nir_cube, 99.5) * 1.15, 0.34, 0.55))
+    return (
+        np.full(3, rgb_lo, dtype=np.float32),
+        np.full(3, rgb_hi, dtype=np.float32),
+        np.full(3, nir_lo, dtype=np.float32),
+        np.full(3, nir_hi, dtype=np.float32),
+    )
+
+
+def _tone_map_l2a(hwc: np.ndarray, lo: np.ndarray, hi: np.ndarray, min_span: float) -> np.ndarray:
+    lin = np.clip((hwc - lo) / np.maximum(hi - lo, min_span), 0.0, 1.0)
+    g = np.power(lin, 1.0 / 2.2)
+    return np.clip(0.75 * g + 0.25 * (g * g * (3.0 - 2.0 * g)), 0.0, 1.0)
+
+
 def render_views_b64(
     arr_4b: np.ndarray,
     lo_rgb: np.ndarray,
@@ -225,10 +246,8 @@ def render_views_b64(
         rgb = np.clip(arr_4b[:3].transpose(1, 2, 0), 0.0, 1.0)
         nir_fc = np.clip(arr_4b[[3, 0, 1]].transpose(1, 2, 0), 0.0, 1.0)
     else:
-        rgb_lin = np.clip(arr_4b[:3].transpose(1, 2, 0) / 0.30, 0.0, 1.0)
-        rgb = np.power(rgb_lin, 1.0 / 2.2)
-        nir_lin = np.clip(arr_4b[[3, 0, 1]].transpose(1, 2, 0) / 0.35, 0.0, 1.0)
-        nir_fc = np.power(nir_lin, 1.0 / 2.2)
+        rgb = _tone_map_l2a(arr_4b[:3].transpose(1, 2, 0), lo_rgb, hi_rgb, 0.15)
+        nir_fc = _tone_map_l2a(arr_4b[[3, 0, 1]].transpose(1, 2, 0), lo_nir, hi_nir, 0.20)
     ndvi = (arr_4b[3] - arr_4b[0]) / (arr_4b[3] + arr_4b[0] + 1e-6)
     tv = np.clip((ndvi + 0.2) / 1.0, 0.0, 1.0)
     ndvi_rgb = np.stack([
@@ -444,10 +463,7 @@ class SREngine:
         bic_np = _bicubic_4x(lr_np)
         bic_grad = _grad_l1(bic_np)
         already_srgb = float(np.median(bic_np[:3])) > 0.25
-        lo_rgb = np.zeros(3, dtype=np.float32)
-        hi_rgb = np.ones(3, dtype=np.float32)
-        lo_nir = np.zeros(3, dtype=np.float32)
-        hi_nir = np.ones(3, dtype=np.float32)
+        lo_rgb, hi_rgb, lo_nir, hi_nir = _shared_display_bounds(bic_np)
         tm0 = time.perf_counter()
         sr_np, self._mamba_model = run_mamba_tiled(self.mamba_path, lr_np, cached_model=self._mamba_model)
         ms = (time.perf_counter() - tm0) * 1000.0
@@ -471,10 +487,7 @@ class SREngine:
 
         # Detect 8-bit pre-stretched Copernicus Browser exports (median > 0.25) vs linear 16-bit L2A reflectance
         already_srgb = float(np.median(bic_np[:3])) > 0.25
-        lo_rgb = np.zeros(3, dtype=np.float32)
-        hi_rgb = np.ones(3, dtype=np.float32)
-        lo_nir = np.zeros(3, dtype=np.float32)
-        hi_nir = np.ones(3, dtype=np.float32)
+        lo_rgb, hi_rgb, lo_nir, hi_nir = _shared_display_bounds(bic_np)
 
         results = {
             "shape_lr": [int(lr_np.shape[1]), int(lr_np.shape[2])],
